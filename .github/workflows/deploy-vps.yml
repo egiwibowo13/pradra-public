@@ -1,0 +1,325 @@
+name: Deploy VPS
+
+# Single-box deploy (P-090). Tag a release -> build + scan + push 4 images to
+# GHCR -> SSH to the VPS -> the box checks that tag out, pins the image refs and
+# rolls over -> smoke test.
+#
+# TRIGGER IS THE TAG, deliberately:
+#   - the artifact is identified by the thing a human chose to release
+#   - ROLLBACK is `workflow_dispatch` with an older tag — no rebuild, because
+#     every previously deployed tag is still in GHCR and nothing floats on
+#     `:latest`. Do not add a `:latest` tag; it would break that property.
+#
+# This is the VPS path. The Kubernetes/Argo CD path (P-080) lives in cd.yml and
+# is manual-only until a cluster exists. The two do not interact.
+#
+# Required secrets — ALL of them live in the `vps` GitHub Environment
+# (Settings -> Environments -> vps), not at repo level. Every job that reads one
+# must therefore declare `environment: vps`; a job without it sees an
+# environment secret as the empty string, with no warning. Both `deploy` and
+# `smoke` declare it.
+#   VPS_HOST      — box hostname/IP
+#   VPS_USER      — non-root deploy user (see deploy/vps/bootstrap.md)
+#   VPS_SSH_KEY   — private key for that user (no passphrase)
+#   VPS_BASE_URL  — public https URL for the smoke test, e.g. https://app.example.com
+#   ENV_VPS       — the ENTIRE .env.vps, multiline. THE APP'S SECRETS LIVE HERE.
+#                   Generate with `deploy/vps/make-env.sh`. This workflow is the
+#                   only writer of /opt/aiforge/.env.vps — never hand-edit that
+#                   file on the box, or the next deploy silently reverts you.
+#   TELEGRAM_BOT_TOKEN — @BotFather token. Installed to
+#                   observability/telegram_token, which alertmanager reads via
+#                   bot_token_file. Required because the committed
+#                   alertmanager.yml routes to Telegram; without it alertmanager
+#                   crash-loops while the deploy still reports success.
+# Optional:
+#   VPS_SSH_PORT        — defaults to 22
+#   VPS_SSH_KNOWN_HOSTS — pinned host key. Without it the first connection is
+#                         trust-on-first-use (see the Configure SSH step).
+#   SMOKE_TOKEN         — bearer token for the authenticated /me smoke check
+#
+# GHCR push uses the built-in GITHUB_TOKEN (`packages: write`). The BOX pulls
+# with its own read-only PAT, configured once at bootstrap — that token is never
+# a repo secret and never passes through this workflow.
+#
+# WHY RAW ssh AND NOT appleboy/ssh-action: ENV_VPS carries every application
+# secret, so it is deliberately not handed to a third-party action. It is piped
+# over stdin — never an argv (visible to `ps` on the box), never a remote env
+# var, never a file on the runner. The only marketplace actions in this workflow
+# are on the build path, which sees no application secrets.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to deploy (rollback: pick the last good one). Images are NOT rebuilt if already in GHCR."
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # Lowercased at use — GHCR rejects uppercase path segments and GitHub owners
+  # can contain capitals.
+  REGISTRY: ghcr.io
+
+jobs:
+  resolve:
+    name: Resolve tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      registry_owner: ${{ steps.t.outputs.registry_owner }}
+    steps:
+      - id: t
+        env:
+          # Via env, not inline `${{ }}`: on workflow_dispatch this is free-form
+          # human input, and it ends up inside an ssh command line downstream.
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          # Whitelist, not blacklist. The tag reaches a remote shell (deploy job)
+          # and a docker image ref, so anything outside this set is refused
+          # rather than escaped. Matches what a release tag actually looks like.
+          case "$TAG" in
+            v*) ;;
+            *) echo "::error::tag '$TAG' must start with 'v'"; exit 1 ;;
+          esac
+          if ! printf '%s' "$TAG" | grep -Eq '^v[A-Za-z0-9._-]{1,64}$'; then
+            echo "::error::tag '$TAG' contains characters outside [A-Za-z0-9._-] or is too long"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "registry_owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "deploying tag: $TAG"
+
+  build-push:
+    name: Build, scan & push
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      # One bad component must not leave a half-pushed tag on the registry that
+      # the box could then partially pull.
+      fail-fast: true
+      matrix:
+        include:
+          - component: aiforge
+            context: .
+            dockerfile: Dockerfile
+          - component: migrations
+            context: .
+            dockerfile: Dockerfile.migrations
+          - component: training-runtime
+            context: services/training-runtime
+            dockerfile: services/training-runtime/Dockerfile
+          - component: web
+            # Repo root, not web/: the prebuild hook stages openapi/aiforge.yaml
+            # (resolved as web/..) into the bundle. See web/Dockerfile.
+            context: .
+            dockerfile: web/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Build locally first so Trivy can fail the job BEFORE anything reaches
+      # the registry. Same bar as cd.yml — a HIGH/CRITICAL never gets pushed.
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          platforms: linux/amd64
+          tags: aiforge/${{ matrix.component }}:${{ needs.resolve.outputs.tag }}
+          build-args: ${{ matrix.component == 'aiforge' && format('VERSION={0}', needs.resolve.outputs.tag) || '' }}
+          cache-from: type=gha,scope=vps-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=vps-${{ matrix.component }}
+
+      - name: Trivy scan (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: aiforge/${{ matrix.component }}:${{ needs.resolve.outputs.tag }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Only the immutable tag is pushed. No `:latest` — see the header.
+      - name: Push image
+        run: |
+          SRC="aiforge/${{ matrix.component }}:${{ needs.resolve.outputs.tag }}"
+          DST="${{ env.REGISTRY }}/${{ needs.resolve.outputs.registry_owner }}/aiforge-${{ matrix.component }}:${{ needs.resolve.outputs.tag }}"
+          docker tag "$SRC" "$DST"
+          docker push "$DST"
+
+  deploy:
+    name: Deploy to VPS
+    needs: [resolve, build-push]
+    runs-on: ubuntu-latest
+    # Scopes ENV_VPS and the SSH secrets to this job and gives a deploy audit
+    # trail. Add a required reviewer under Settings -> Environments -> vps to
+    # gate deploys.
+    environment: vps
+    env:
+      # Secrets are referenced as env, never interpolated into a shell command:
+      # `${{ secrets.X }}` inline in a `run:` block is a script-injection sink if
+      # the value ever contains a quote.
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          PORT="${SSH_PORT:-22}"
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            # Trust-on-first-use. Every run re-scans, so a MITM at scan time is
+            # never detected. Pin the host key in VPS_SSH_KNOWN_HOSTS
+            # (`ssh-keyscan -H <host>` on a machine you trust) to close this.
+            echo "::warning::VPS_SSH_KNOWN_HOSTS not set — accepting whatever host key the server presents (TOFU). See deploy/vps/bootstrap.md."
+            ssh-keyscan -p "$PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts 2>/dev/null
+          fi
+          [ -s ~/.ssh/known_hosts ] || { echo "::error::could not resolve a host key for $VPS_HOST:$PORT"; exit 1; }
+          echo "SSH_PORT_RESOLVED=$PORT" >> "$GITHUB_ENV"
+
+      # Written BEFORE the deploy so `up -d` reads the current secrets. This
+      # workflow is the sole writer of /opt/aiforge/.env.vps — the box holds no
+      # authoritative copy, which is what makes a box rebuild a non-event.
+      - name: Install .env.vps on the box
+        env:
+          ENV_VPS: ${{ secrets.ENV_VPS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ENV_VPS:-}" ]; then
+            echo "::error::ENV_VPS secret is empty or unset. Generate it with deploy/vps/make-env.sh and set it under Settings -> Environments -> vps."
+            exit 1
+          fi
+          # Piped over stdin on purpose: the value is never an argv (readable via
+          # `ps` on the box), never a remote env var, never a file on the runner.
+          # Written to a temp file then renamed — an atomic swap, so a dropped
+          # connection can't leave a half-written env behind for `up -d` to read.
+          printf '%s' "$ENV_VPS" | ssh -i ~/.ssh/id_deploy -p "$SSH_PORT_RESOLVED" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${VPS_USER}@${VPS_HOST}" \
+            'umask 077; cat > /opt/aiforge/.env.vps.tmp && mv /opt/aiforge/.env.vps.tmp /opt/aiforge/.env.vps'
+          echo "installed .env.vps"
+
+      # Same reasoning as .env.vps: the box must hold nothing authoritative, or a
+      # rebuild silently loses it. Losing THIS one is especially bad because the
+      # failure is invisible by nature — broken alerting emits no alert. It can't
+      # ride inside ENV_VPS: alertmanager reads a bot_token_file at a fixed path,
+      # not an env var, so it needs its own file.
+      - name: Install telegram_token on the box
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
+            echo "::error::TELEGRAM_BOT_TOKEN is empty or unset, but observability/alertmanager.yml routes alerts to Telegram via bot_token_file — alertmanager would crash-loop while the deploy still went green. Set it under Settings -> Environments -> vps, or switch alertmanager.yml back to the stub receiver."
+            exit 1
+          fi
+          # printf, not echo: echo appends a newline, alertmanager sends the token
+          # verbatim, and Telegram rejects it with an error that never mentions
+          # trailing whitespace.
+          printf '%s' "$TELEGRAM_BOT_TOKEN" | ssh -i ~/.ssh/id_deploy -p "$SSH_PORT_RESOLVED" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${VPS_USER}@${VPS_HOST}" '
+              set -eu
+              cd /opt/aiforge/observability
+              # Docker creates a root-owned DIRECTORY when it bind-mounts a file
+              # that does not exist. A deploy that ran before this secret existed
+              # leaves one here, and it needs sudo to clear.
+              if [ -d telegram_token ]; then
+                echo "telegram_token is a directory, left by a deploy that ran without this secret. On the box: sudo rm -rf /opt/aiforge/observability/telegram_token" >&2
+                exit 1
+              fi
+              umask 077
+              cat > telegram_token.tmp && mv telegram_token.tmp telegram_token'
+          echo "installed telegram_token"
+
+      # The box owns the deploy logic — deploy/vps/deploy.sh, run at the tag
+      # being deployed. Keep this stub minimal: anything written here is
+      # invisible to whoever later operates the box by hand.
+      #
+      # The fetch+checkout is not redundant with the one inside deploy.sh: it is
+      # what gets us the *right version of deploy.sh* before running it. The
+      # script then re-checks-out the same tag, a no-op, which keeps the script
+      # standalone-runnable on the box.
+      - name: Deploy
+        env:
+          GHCR_OWNER: ${{ needs.resolve.outputs.registry_owner }}
+        run: |
+          set -euo pipefail
+          # GHCR_OWNER is passed explicitly, NOT read from the box's shell rc:
+          # `ssh host 'cmd'` is a non-interactive shell, and Ubuntu's default
+          # ~/.bashrc returns early for those, so an `export` there is never seen.
+          # deploy.sh would then fall back to its default owner and fail the pull
+          # with a confusing 'not found'. CI already knows the owner — send it.
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT_RESOLVED" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${VPS_USER}@${VPS_HOST}" \
+            "set -euo pipefail
+             cd /opt/aiforge
+             git fetch --tags --prune --force origin
+             git checkout --detach --force 'refs/tags/${TAG}'
+             GHCR_OWNER='${GHCR_OWNER}' ./deploy/vps/deploy.sh '${TAG}'"
+
+  smoke:
+    name: Smoke test
+    needs: [resolve, deploy]
+    runs-on: ubuntu-latest
+    # REQUIRED, not decoration: VPS_BASE_URL and SMOKE_TOKEN live in the `vps`
+    # environment alongside the deploy secrets, and a job without `environment:`
+    # cannot see environment-scoped secrets — they resolve to the empty string
+    # silently. Without this the script dies on "BASE_URL is required" after a
+    # deploy that actually succeeded.
+    environment: vps
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+      # Reuses the P-080 smoke script unchanged — one smoke definition for every
+      # deploy target.
+      - name: Run smoke tests
+        env:
+          BASE_URL: ${{ secrets.VPS_BASE_URL }}
+          TOKEN: ${{ secrets.SMOKE_TOKEN }}
+        run: deploy/smoke-tests/smoke.sh
+
+      # A red smoke run does NOT auto-roll-back. A failed deploy may have
+      # already applied migrations; automatically reverting the binary under a
+      # migrated schema is worse than a red build and a human deciding. Roll
+      # back explicitly: re-run this workflow (workflow_dispatch) with the last
+      # good tag.
+      - name: Rollback hint
+        if: failure()
+        run: |
+          echo "::error::Smoke failed for ${{ needs.resolve.outputs.tag }}. No automatic rollback (migrations may have applied)."
+          echo "::notice::To roll back: Actions -> Deploy VPS -> Run workflow -> enter the last good tag."

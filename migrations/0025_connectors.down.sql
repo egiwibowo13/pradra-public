@@ -1,0 +1,6 @@
+BEGIN;
+
+DROP TABLE IF EXISTS connector_syncs;
+DROP TABLE IF EXISTS connectors;
+
+COMMIT;

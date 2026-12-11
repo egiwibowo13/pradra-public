@@ -1,0 +1,29 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aiforge.fullname" . }}
+  labels:
+    {{- include "aiforge.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aiforge.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Web (nginx proxy) and any ingress controller in-namespace may reach the
+    # control plane on 8080. Namespace isolation (docs/26) already keeps
+    # other environments out; this restricts pod-to-pod inside the ns too.
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # DB/Redis/NATS/object storage are external to the cluster (docs/28:
+    # stateful dependencies scale separately) — allow all egress rather than
+    # pin IPs that differ per environment/provider.
+    - {}
+{{- end }}

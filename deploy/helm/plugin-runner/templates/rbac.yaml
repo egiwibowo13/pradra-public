@@ -1,0 +1,42 @@
+{{- if .Values.rbac.create }}
+# The control plane (aiforge SA) may stamp and reap invocation Jobs, read their
+# pods, and create the per-invocation connector egress policies — scoped to THIS
+# namespace only (a Role, never a ClusterRole). Plugin pods themselves have no
+# RBAC and no token, so this grant never reaches plugin code.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: plugin-runner-controller
+  namespace: {{ include "plugin-runner.namespace" . }}
+  labels:
+    {{- include "plugin-runner.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: plugin-runner-controller
+  namespace: {{ include "plugin-runner.namespace" . }}
+  labels:
+    {{- include "plugin-runner.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: plugin-runner-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.rbac.controlPlaneServiceAccount }}
+    namespace: {{ .Values.rbac.controlPlaneNamespace }}
+{{- end }}

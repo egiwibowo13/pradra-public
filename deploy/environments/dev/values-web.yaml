@@ -1,0 +1,13 @@
+image:
+  repository: aiforge/web
+  tag: REPLACE_ME
+
+replicaCount: 1
+
+podDisruptionBudget:
+  enabled: false
+
+ingress:
+  enabled: true
+  className: nginx
+  host: dev.aiforge.example.com   # same host as aiforge ingress: web serves / and /api both route here

@@ -1,0 +1,24 @@
+{{- if .Values.limitRange.enabled }}
+# A plugin container gets these defaults if its manifest omits limits, and can
+# NEVER exceed the max — a manifest requesting more than max makes Kubernetes
+# reject the Job. Caps a single runaway plugin (the ResourceQuota caps the sum).
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: plugin-limits
+  namespace: {{ include "plugin-runner.namespace" . }}
+  labels:
+    {{- include "plugin-runner.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: {{ .Values.limitRange.defaultCPU | quote }}
+        memory: {{ .Values.limitRange.defaultMemory | quote }}
+      defaultRequest:
+        cpu: {{ .Values.limitRange.defaultCPU | quote }}
+        memory: {{ .Values.limitRange.defaultMemory | quote }}
+      max:
+        cpu: {{ .Values.limitRange.maxCPU | quote }}
+        memory: {{ .Values.limitRange.maxMemory | quote }}
+{{- end }}

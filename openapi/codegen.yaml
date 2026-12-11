@@ -1,0 +1,14 @@
+# oapi-codegen configuration for AIForge.
+# Generates Go model types from openapi/aiforge.yaml into internal/api/gen.
+# Run: make openapi-codegen
+package: gen
+output: internal/api/gen/gen.go
+generate:
+    models: true
+    chi-server: false
+    echo-server: false
+    gin-server: false
+    gorilla-server: false
+    std-http-server: false
+    client: false
+    strict-server: false

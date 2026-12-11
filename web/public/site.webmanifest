@@ -1,0 +1,12 @@
+{
+  "name": "Pradra Studio",
+  "short_name": "Pradra",
+  "description": "AI Solution Lifecycle Platform — build, deploy, and monitor AI capabilities around business solutions.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#0a0a0a",
+  "icons": [
+    { "src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any" }
+  ]
+}

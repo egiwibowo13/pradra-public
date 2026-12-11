@@ -1,0 +1,20 @@
+# Plugin isolation scaffolding — dev. The namespace is created by
+# deploy/bootstrap/namespaces.yaml, so the chart does not recreate it. RBAC
+# lets the dev control plane (aiforge SA in aiforge-dev) stamp invocation Jobs.
+namespace:
+  create: false
+  name: aiforge-plugins
+
+rbac:
+  create: true
+  controlPlaneServiceAccount: aiforge
+  controlPlaneNamespace: aiforge-dev
+
+# Roomier caps are unnecessary in dev; keep the footprint small.
+resourceQuota:
+  enabled: true
+  requestsCPU: "2"
+  requestsMemory: 4Gi
+  limitsCPU: "4"
+  limitsMemory: 8Gi
+  pods: "5"

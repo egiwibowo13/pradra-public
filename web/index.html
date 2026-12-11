@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <!-- No document title, meta description, canonical, or Open Graph tags are
+         declared here on purpose. Every route emits its own through the Seo
+         component (public pages) or NoIndex (private pages) via React 19 head
+         hoisting, and the public landing + docs routes get those baked into
+         static HTML by the prerender step. A static title here would produce a
+         duplicate in the prerendered output (React does not dedupe against a
+         template tag it did not create), so Seo/NoIndex are the single source. -->
+    <script>
+      // Anti-FOUC: apply the persisted theme before first paint. Reads the
+      // zustand persist envelope written by src/stores/theme.ts — keep the
+      // key ('aiforge.theme') and shape ({state:{theme}}) in sync with it.
+      ;(function () {
+        var theme = 'system'
+        try {
+          var raw = localStorage.getItem('aiforge.theme')
+          if (raw) theme = JSON.parse(raw).state.theme || 'system'
+        } catch (e) {
+          /* fall through to system */
+        }
+        var dark =
+          theme === 'dark' ||
+          (theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        if (dark) document.documentElement.classList.add('dark')
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,37 @@
+# golangci-lint v2 configuration for AIForge.
+# Docs: https://golangci-lint.run/usage/configuration/
+version: "2"
+
+run:
+    timeout: 5m
+
+linters:
+    enable:
+        - errcheck
+        - govet
+        - ineffassign
+        - staticcheck # v2 folds gosimple into staticcheck
+        - unused
+        - misspell
+        - revive
+    settings:
+        revive:
+            rules:
+                - name: package-comments
+                  disabled: true
+    exclusions:
+        paths:
+            - internal/api/gen
+        rules:
+            - path: _test\.go
+              linters:
+                  - errcheck
+
+formatters:
+    enable:
+        - gofmt
+        - goimports
+    settings:
+        goimports:
+            local-prefixes:
+                - github.com/aiforge/aiforge

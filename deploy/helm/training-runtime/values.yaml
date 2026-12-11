@@ -1,0 +1,45 @@
+# fullnameOverride is pinned because the aiforge chart's default
+# AIFORGE_TRAINING_RUNTIME_URL points at http://aiforge-training-runtime:9002.
+fullnameOverride: aiforge-training-runtime
+
+image:
+  repository: aiforge/training-runtime
+  tag: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+serviceAccount:
+  create: true
+  annotations: {}
+
+service:
+  port: 9002
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+# Training/eval/inference all run inline on request (P-040/050/062) — the
+# training plane and inference plane share this one image/workload for MVP.
+# Scale on CPU; queue-depth-based scaling arrives with a real training plane
+# split (post-MVP per docs/26 Workload Mapping).
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 75
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+env:
+  logLevel: INFO

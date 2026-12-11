@@ -1,0 +1,83 @@
+# Pradra Studio — crawl policy
+# Public surfaces: the marketing landing page (/) and the docs portal (/docs).
+# Everything else is behind authentication and must not be indexed.
+
+User-agent: *
+Allow: /$
+Allow: /docs
+Disallow: /login
+Disallow: /register
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /verify-email
+Disallow: /auth/
+Disallow: /dashboard
+Disallow: /profile
+Disallow: /tokens
+Disallow: /admin
+Disallow: /organizations
+Disallow: /users
+Disallow: /solutions
+Disallow: /datasets
+Disallow: /training
+Disallow: /models
+Disallow: /deployments
+Disallow: /batch-predictions
+Disallow: /knowledge
+Disallow: /finetune
+Disallow: /secrets
+Disallow: /plugins
+Disallow: /connectors
+Disallow: /monitoring
+Disallow: /budgets
+Disallow: /plans
+Disallow: /subscription
+Disallow: /ai-studio
+Disallow: /workflows
+Disallow: /agent-tools
+Disallow: /agent-runs
+Disallow: /agent-approvals
+Disallow: /api/
+
+# AI / answer-engine crawlers — explicitly welcomed on the public surfaces.
+User-agent: GPTBot
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: OAI-SearchBot
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: Claude-Web
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: Google-Extended
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+User-agent: CCBot
+Allow: /$
+Allow: /docs
+Disallow: /api/
+
+Sitemap: https://pradra.com/sitemap.xml

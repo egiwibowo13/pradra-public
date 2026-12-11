@@ -1,0 +1,272 @@
+name: CD
+
+# Kubernetes / Argo CD promotion path (P-080). NOT the live deploy target —
+# see the TRIGGER note below. Builds and pushes all 4 component images for a
+# given commit, then promotes GitOps-style: bump the image tag in
+# deploy/environments/<env>/values-*.yaml and commit — Argo CD (watching that
+# path) picks it up. Promotion order per docs/26 CI/CD:
+#   build → dev (auto) → smoke → staging (auto) → smoke → production (manual approval)
+#
+# Bump commits carry "[skip ci]" so they don't retrigger CI → CD in a loop.
+#
+# Required repo secrets:
+#   AIFORGE_REGISTRY, AIFORGE_REGISTRY_USER, AIFORGE_REGISTRY_PASSWORD  — image registry
+#   ARGOCD_SERVER, ARGOCD_AUTH_TOKEN                                    — Argo CD API (proj:aiforge:promoter role)
+#   DEV_BASE_URL, STAGING_BASE_URL, PRODUCTION_BASE_URL                 — smoke test targets
+# Optional: SMOKE_TOKEN (bearer token for the authenticated /me smoke check)
+#
+# The "production" job only runs after a reviewer approves the GitHub
+# Environment named "production" (Settings → Environments) — that approval
+# gate IS the manual-approval requirement from the plan.
+
+# TRIGGER: MANUAL ONLY (changed by P-090).
+#
+# This workflow used to run automatically on every CI-green push to main/master.
+# No Kubernetes cluster, Argo CD instance or image registry has been provisioned
+# yet (see deploy/README.md), so none of the secrets it needs exist and it
+# failed on every push — a permanently red build that trains everyone to ignore
+# red builds.
+#
+# The live deploy target today is the single VPS: .github/workflows/deploy-vps.yml,
+# triggered by a `v*` tag. This file is kept, not deleted — the P-080 k8s/Argo
+# promotion path is still the intended destination once a cluster exists.
+#
+# TO RE-ENABLE once the cluster + secrets are real: restore the `workflow_run`
+# block below and decide, deliberately, whether both this and deploy-vps.yml
+# should be live at once.
+#
+#   on:
+#     workflow_run:
+#       workflows: ["CI"]
+#       branches: [main, master]
+#       types: [completed]
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit SHA to build and promote through dev -> staging -> production."
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  ARGOCD_VERSION: v2.13.2
+  YQ_IMAGE: mikefarah/yq:4.44.3
+
+jobs:
+  # Resolves the dispatch input into the sha/branch the rest of the pipeline
+  # promotes. Before P-090 these came from the upstream CI workflow_run event;
+  # with a manual trigger there is no upstream run, so they are resolved here.
+  resolve:
+    name: Resolve target commit
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.r.outputs.sha }}
+      branch: ${{ steps.r.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: r
+        run: |
+          SHA="${{ github.event.inputs.sha }}"
+          git cat-file -e "${SHA}^{commit}" || { echo "::error::commit $SHA not found"; exit 1; }
+          echo "sha=$(git rev-parse "$SHA")" >> "$GITHUB_OUTPUT"
+          echo "branch=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+  build-push:
+    name: Build, scan & push images
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - component: aiforge
+            context: .
+            dockerfile: Dockerfile
+          - component: migrations
+            context: .
+            dockerfile: Dockerfile.migrations
+          - component: training-runtime
+            context: services/training-runtime
+            dockerfile: services/training-runtime/Dockerfile
+          - component: web
+            # Repo root, not web/: the prebuild hook stages openapi/aiforge.yaml
+            # (resolved as web/..) into the bundle. See web/Dockerfile.
+            context: .
+            dockerfile: web/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: aiforge/${{ matrix.component }}:${{ needs.resolve.outputs.sha }}
+          build-args: ${{ matrix.component == 'aiforge' && format('VERSION={0}', needs.resolve.outputs.sha) || '' }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+      - name: Trivy scan (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: aiforge/${{ matrix.component }}:${{ needs.resolve.outputs.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Log in to registry
+        run: echo "${{ secrets.AIFORGE_REGISTRY_PASSWORD }}" | docker login "${{ secrets.AIFORGE_REGISTRY }}" -u "${{ secrets.AIFORGE_REGISTRY_USER }}" --password-stdin
+
+      - name: Push image
+        run: |
+          docker tag "aiforge/${{ matrix.component }}:${{ needs.resolve.outputs.sha }}" "${{ secrets.AIFORGE_REGISTRY }}/${{ matrix.component }}:${{ needs.resolve.outputs.sha }}"
+          docker push "${{ secrets.AIFORGE_REGISTRY }}/${{ matrix.component }}:${{ needs.resolve.outputs.sha }}"
+
+  promote-dev:
+    name: Promote to dev
+    needs: [resolve, build-push]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bump dev image tags
+        run: |
+          SHA="${{ needs.resolve.outputs.sha }}"
+          for f in deploy/environments/dev/values-aiforge.yaml deploy/environments/dev/values-training-runtime.yaml deploy/environments/dev/values-web.yaml; do
+            docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" eval -i ".image.tag = \"$SHA\"" "/workdir/$f"
+          done
+
+      - name: Commit & push
+        run: |
+          git config user.name "aiforge-cd-bot"
+          git config user.email "aiforge-cd-bot@users.noreply.github.com"
+          git add deploy/environments/dev
+          git commit -m "chore(cd): promote dev to ${{ needs.resolve.outputs.sha }} [skip ci]"
+          git push origin HEAD:${{ needs.resolve.outputs.branch }}
+
+  smoke-dev:
+    name: Smoke test dev
+    needs: [resolve, promote-dev]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install argocd CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+      - name: Wait for Argo CD sync
+        run: |
+          argocd app wait aiforge-dev-aiforge aiforge-dev-training-runtime aiforge-dev-web \
+            --server "${{ secrets.ARGOCD_SERVER }}" --auth-token "${{ secrets.ARGOCD_AUTH_TOKEN }}" \
+            --health --timeout 300
+      - name: Run smoke tests
+        env:
+          BASE_URL: ${{ secrets.DEV_BASE_URL }}
+          TOKEN: ${{ secrets.SMOKE_TOKEN }}
+        run: deploy/smoke-tests/smoke.sh
+
+  promote-staging:
+    name: Promote to staging
+    needs: [resolve, smoke-dev]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bump staging image tags
+        run: |
+          SHA="${{ needs.resolve.outputs.sha }}"
+          for f in deploy/environments/staging/values-aiforge.yaml deploy/environments/staging/values-training-runtime.yaml deploy/environments/staging/values-web.yaml; do
+            docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" eval -i ".image.tag = \"$SHA\"" "/workdir/$f"
+          done
+
+      - name: Commit & push
+        run: |
+          git config user.name "aiforge-cd-bot"
+          git config user.email "aiforge-cd-bot@users.noreply.github.com"
+          git add deploy/environments/staging
+          git commit -m "chore(cd): promote staging to ${{ needs.resolve.outputs.sha }} [skip ci]"
+          git push origin HEAD:${{ needs.resolve.outputs.branch }}
+
+  smoke-staging:
+    name: Smoke test staging
+    needs: [resolve, promote-staging]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install argocd CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+      - name: Wait for Argo CD sync
+        run: |
+          argocd app wait aiforge-staging-aiforge aiforge-staging-training-runtime aiforge-staging-web \
+            --server "${{ secrets.ARGOCD_SERVER }}" --auth-token "${{ secrets.ARGOCD_AUTH_TOKEN }}" \
+            --health --timeout 300
+      - name: Run smoke tests
+        env:
+          BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          TOKEN: ${{ secrets.SMOKE_TOKEN }}
+        run: deploy/smoke-tests/smoke.sh
+
+  deploy-production:
+    name: Promote to production (manual approval)
+    needs: [resolve, smoke-staging]
+    runs-on: ubuntu-latest
+    # GitHub Environment "production" — configure a required reviewer under
+    # Settings → Environments → production. The job pauses here until
+    # approved; that pause IS the manual approval gate.
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bump production image tags
+        run: |
+          SHA="${{ needs.resolve.outputs.sha }}"
+          for f in deploy/environments/production/values-aiforge.yaml deploy/environments/production/values-training-runtime.yaml deploy/environments/production/values-web.yaml; do
+            docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" eval -i ".image.tag = \"$SHA\"" "/workdir/$f"
+          done
+
+      - name: Commit & push
+        run: |
+          git config user.name "aiforge-cd-bot"
+          git config user.email "aiforge-cd-bot@users.noreply.github.com"
+          git add deploy/environments/production
+          git commit -m "chore(cd): promote production to ${{ needs.resolve.outputs.sha }} [skip ci]"
+          git push origin HEAD:${{ needs.resolve.outputs.branch }}
+
+      - name: Install argocd CLI
+        run: |
+          curl -sSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+
+      - name: Sync production (Applications have no automated sync policy)
+        run: |
+          argocd app sync aiforge-production-aiforge aiforge-production-training-runtime aiforge-production-web \
+            --server "${{ secrets.ARGOCD_SERVER }}" --auth-token "${{ secrets.ARGOCD_AUTH_TOKEN }}"
+          argocd app wait aiforge-production-aiforge aiforge-production-training-runtime aiforge-production-web \
+            --server "${{ secrets.ARGOCD_SERVER }}" --auth-token "${{ secrets.ARGOCD_AUTH_TOKEN }}" \
+            --health --timeout 300
+
+      - name: Run smoke tests
+        env:
+          BASE_URL: ${{ secrets.PRODUCTION_BASE_URL }}
+          TOKEN: ${{ secrets.SMOKE_TOKEN }}
+        run: deploy/smoke-tests/smoke.sh

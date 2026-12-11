@@ -1,0 +1,22 @@
+image:
+  repository: aiforge/training-runtime
+  tag: REPLACE_ME
+
+replicaCount: 1
+
+autoscaling:
+  enabled: false
+
+podDisruptionBudget:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+env:
+  logLevel: DEBUG

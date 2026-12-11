@@ -1,0 +1,38 @@
+# dev overlay for deploy/helm/aiforge. image.tag is bumped by the CI
+# promotion pipeline (.github/workflows/cd.yml) — do not hand-edit it on a
+# branch that pipeline also writes to; conflicts will just get overwritten.
+image:
+  repository: aiforge/aiforge
+  tag: REPLACE_ME
+
+replicaCount: 1
+
+autoscaling:
+  enabled: false
+
+podDisruptionBudget:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: dev.aiforge.example.com   # replace with your real dev DNS host
+
+env:
+  logLevel: debug
+  otelSampleRatio: "1.0"
+
+# Prereq: `kubectl -n aiforge-dev create secret generic aiforge-secrets
+# --from-literal=AIFORGE_DB_DSN=... --from-literal=AIFORGE_JWT_SECRET=... ...`
+# or flip externalSecret.enabled and point at your secret store. See
+# deploy/README.md.
+externalSecret:
+  enabled: false

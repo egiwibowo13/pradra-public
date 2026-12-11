@@ -1,0 +1,153 @@
+# AIForge local development dependency stack.
+# Run:  make up   (or:  docker compose up -d)
+#
+# Brings up the stateful dependencies the control plane talks to:
+# PostgreSQL, Redis, MinIO (S3-compatible object storage), and NATS
+# JetStream (durable queue). The application itself is NOT containerized
+# here — run `make run` to start the Go binary on the host so iteration
+# stays fast. App containerization arrives in P-006; observability stack
+# (Grafana/Loki/Tempo) arrives in P-005 as an optional override file.
+#
+# Versions are pinned per docs/28 (Lock Versions). Bump deliberately.
+
+name: aiforge
+
+# Bounded container-log retention so JSON logs on a small VPS never fill the
+# disk. json-file driver, rotated: keep 5 files x 20MB = max 100MB per
+# container. `docker compose logs` still works; older lines age out.
+x-logging: &default-logging
+    driver: json-file
+    options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+    aiforge:
+        name: aiforge
+
+volumes:
+    postgres_data:
+    redis_data:
+    minio_data:
+    nats_data:
+
+services:
+    postgres:
+        # pgvector/pgvector:pg16 is stock Postgres 16 + the vector extension
+        # (P-143 RAG). Same major version and data format as the previous
+        # postgres:16 image; a fresh volume is only needed if migrations predate
+        # this image. No alpine pgvector image is published, hence the Debian base.
+        image: pgvector/pgvector:pg16
+        container_name: aiforge-postgres
+        restart: unless-stopped
+        logging: *default-logging
+        environment:
+            POSTGRES_USER: ${POSTGRES_USER:-aiforge}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aiforge}
+            POSTGRES_DB: ${POSTGRES_DB:-aiforge}
+        ports:
+            - "${POSTGRES_PORT:-5432}:5432"
+        volumes:
+            - postgres_data:/var/lib/postgresql/data
+            - ./scripts/postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+        healthcheck:
+            test:
+                [
+                    "CMD-SHELL",
+                    "pg_isready -U ${POSTGRES_USER:-aiforge} -d ${POSTGRES_DB:-aiforge}",
+                ]
+            interval: 5s
+            timeout: 3s
+            retries: 10
+        networks: [aiforge]
+
+    redis:
+        image: redis:7.2.5-alpine
+        container_name: aiforge-redis
+        restart: unless-stopped
+        logging: *default-logging
+        command: ["redis-server", "--appendonly", "yes"]
+        ports:
+            - "${REDIS_PORT:-6379}:6379"
+        volumes:
+            - redis_data:/data
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 5s
+            timeout: 3s
+            retries: 10
+        networks: [aiforge]
+
+    minio:
+        image: minio/minio:RELEASE.2025-07-23T15-54-02Z
+        container_name: aiforge-minio
+        restart: unless-stopped
+        logging: *default-logging
+        command: ["server", "/data", "--console-address", ":9001"]
+        environment:
+            MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aiforge}
+            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aiforge123}
+        ports:
+            - "${MINIO_API_PORT:-9000}:9000"
+            - "${MINIO_CONSOLE_PORT:-9001}:9001"
+        volumes:
+            - minio_data:/data
+        healthcheck:
+            test:
+                [
+                    "CMD",
+                    "curl",
+                    "-fsS",
+                    "http://localhost:9000/minio/health/live",
+                ]
+            interval: 5s
+            timeout: 3s
+            retries: 10
+        networks: [aiforge]
+
+    minio-init:
+        image: minio/mc:RELEASE.2025-07-21T05-28-08Z
+        container_name: aiforge-minio-init
+        depends_on:
+            minio:
+                condition: service_healthy
+        entrypoint: ["/bin/sh", "-c"]
+        command:
+            - |
+                set -e
+                mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-aiforge} ${MINIO_ROOT_PASSWORD:-aiforge123}
+                mc mb --ignore-existing local/${MINIO_BUCKET:-aiforge}
+                mc anonymous set none local/${MINIO_BUCKET:-aiforge}
+                echo "bucket ${MINIO_BUCKET:-aiforge} ready"
+        networks: [aiforge]
+        restart: "no"
+
+    nats:
+        image: nats:2.10.20-alpine
+        container_name: aiforge-nats
+        restart: unless-stopped
+        logging: *default-logging
+        command:
+            - "-js" # JetStream enabled
+            - "-sd"
+            - "/data"
+            - "-m"
+            - "8222" # monitoring port
+        ports:
+            - "${NATS_CLIENT_PORT:-4222}:4222"
+            - "${NATS_MONITOR_PORT:-8222}:8222"
+        volumes:
+            - nats_data:/data
+        healthcheck:
+            test:
+                [
+                    "CMD",
+                    "wget",
+                    "--spider",
+                    "-q",
+                    "http://localhost:8222/healthz",
+                ]
+            interval: 5s
+            timeout: 3s
+            retries: 10
+        networks: [aiforge]

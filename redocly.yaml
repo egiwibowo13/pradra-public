@@ -1,0 +1,13 @@
+extends:
+  - minimal
+
+# Rules tuned for the AIForge scaffolding stage (P-004). Re-enable these as the
+# API matures: security schemes arrive in P-012/P-013, full 4xx coverage per
+# operation arrives with domain resources.
+rules:
+  security-defined: off
+  operation-4xx-response: off
+  no-unused-components: off
+  no-server-example.com: off
+  info-license-url: off
+  operation-summary: off

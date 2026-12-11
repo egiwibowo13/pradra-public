@@ -1,0 +1,28 @@
+# Prometheus scrape config for the AIForge local dev stack.
+# AIForge runs on the host (not in compose), so we scrape it via
+# host.docker.internal with the host-gateway mapping in the compose file.
+# Alerting rules (P-072): high error rate + high p95 latency per deployment.
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+# Route firing alerts to the Alertmanager running in the observability stack.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # The single /metrics endpoint carries HTTP metrics plus the per-deployment
+  # prediction metrics (P-070): prediction_requests_total / errors_total /
+  # latency_seconds, labelled by deployment_id, capability_id, status.
+  - job_name: aiforge
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+        labels:
+          service: aiforge
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

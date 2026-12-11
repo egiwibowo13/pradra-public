@@ -1,0 +1,132 @@
+# promtool unit tests for the AIForge alerting rules (P-072).
+# Run: docker run --rm -v "$PWD/observability:/work" -w /work \
+#        prom/prometheus:v2.55.0 promtool test rules alert-rules.test.yml
+rule_files:
+  - alert-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ── High error rate: fires while errors are elevated, resolves after ──────
+  - interval: 1m
+    input_series:
+      # Steady successful traffic for the whole window.
+      - series: 'prediction_requests_total{deployment_id="dep-1", capability_id="cap-1", status="success"}'
+        values: '0+10x20'
+      # Errored traffic climbs for 8m then stops.
+      - series: 'prediction_requests_total{deployment_id="dep-1", capability_id="cap-1", status="error"}'
+        values: '0+10x8 80x11'
+      - series: 'prediction_errors_total{deployment_id="dep-1", capability_id="cap-1", status="error"}'
+        values: '0+10x8 80x11'
+    alert_rule_test:
+      # After the error burst has held past `for: 5m`, the alert fires.
+      - eval_time: 10m
+        alertname: PredictionHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_id: dep-1
+            exp_annotations:
+              summary: "High prediction error rate on deployment dep-1"
+              description: "Error rate exceeded 5% over the last 5m."
+      # Once errors stop, the 5m rate decays to zero and the alert resolves.
+      - eval_time: 18m
+        alertname: PredictionHighErrorRate
+        exp_alerts: []
+
+  # ── High p95 latency: observations sit in the (0.3s, 0.5s] bucket ─────────
+  - interval: 1m
+    input_series:
+      - series: 'prediction_latency_seconds_bucket{deployment_id="dep-2", capability_id="cap-2", status="success", le="0.1"}'
+        values: '0x20'
+      - series: 'prediction_latency_seconds_bucket{deployment_id="dep-2", capability_id="cap-2", status="success", le="0.3"}'
+        values: '0x20'
+      - series: 'prediction_latency_seconds_bucket{deployment_id="dep-2", capability_id="cap-2", status="success", le="0.5"}'
+        values: '0+20x20'
+      - series: 'prediction_latency_seconds_bucket{deployment_id="dep-2", capability_id="cap-2", status="success", le="1"}'
+        values: '0+20x20'
+      - series: 'prediction_latency_seconds_bucket{deployment_id="dep-2", capability_id="cap-2", status="success", le="+Inf"}'
+        values: '0+20x20'
+    alert_rule_test:
+      # p95 ~0.49s > 0.3s, sustained past `for: 10m`.
+      - eval_time: 15m
+        alertname: PredictionHighLatencyP95
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_id: dep-2
+            exp_annotations:
+              summary: "High p95 prediction latency on deployment dep-2"
+              description: "p95 latency exceeded 300ms over the last 5m."
+
+  # ── Data drift: PSI crosses 0.2 and holds past `for: 2h`, then resolves ───
+  # The gauge steps 0.05 → 0.25 at t=60m: one drift run's worth of movement.
+  # Samples are 1m apart even though the drift job writes hourly: a gauge
+  # scraped less often than Prometheus' 5m staleness window would go stale
+  # between runs, and every `for:` timer would reset instead of accumulating.
+  - interval: 1m
+    input_series:
+      - series: 'drift_dataset_score{deployment_id="dep-3", capability_id="cap-3"}'
+        values: '0.05x59 0.25x180 0.05x60'
+    alert_rule_test:
+      # Breached at 60m but still inside `for: 2h` — must not fire yet. A
+      # single drift run is not an alert.
+      - eval_time: 150m
+        alertname: DataDriftHigh
+        exp_alerts: []
+      # Held above 0.2 for more than 2h → fires.
+      - eval_time: 190m
+        alertname: DataDriftHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_id: dep-3
+              capability_id: cap-3
+            exp_annotations:
+              summary: "Data drift on deployment dep-3"
+              description: "Worst-feature PSI against the training distribution exceeded 0.2."
+      # Score falls back under the threshold → resolves.
+      - eval_time: 250m
+        alertname: DataDriftHigh
+        exp_alerts: []
+
+  # ── Model drift: prediction distribution moved away from training target ──
+  - interval: 1m
+    input_series:
+      - series: 'drift_prediction_score{deployment_id="dep-4", capability_id="cap-4"}'
+        values: '0.4x240'
+    alert_rule_test:
+      - eval_time: 190m
+        alertname: ModelDriftHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              deployment_id: dep-4
+              capability_id: cap-4
+            exp_annotations:
+              summary: "Model drift on deployment dep-4"
+              description: "Prediction-distribution PSI against the training target distribution exceeded 0.2."
+
+  # ── Drift evaluation goes stale: the last run's timestamp stops advancing ─
+  # The gauge is pinned at t=0 (unix 0 offset), so `time() - gauge` grows past
+  # 6h and the deployment is flagged as unmonitored rather than healthy.
+  - interval: 1m
+    input_series:
+      - series: 'drift_last_run_timestamp_seconds{deployment_id="dep-5", capability_id="cap-5"}'
+        values: '0x480'
+    alert_rule_test:
+      # 5h since the last run, plus the 30m `for:` — under the 6h threshold.
+      - eval_time: 300m
+        alertname: DriftEvaluationStale
+        exp_alerts: []
+      # 7h30m since the last run, breach held past `for: 30m` → fires.
+      - eval_time: 450m
+        alertname: DriftEvaluationStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_id: dep-5
+              capability_id: cap-5
+            exp_annotations:
+              summary: "Drift evaluation stale on deployment dep-5"
+              description: "No drift run has completed for this deployment in over 6h."

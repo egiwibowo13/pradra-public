@@ -1,0 +1,43 @@
+{{- if .Values.migration.enabled }}
+# Runs before the new Deployment rolls out (docs/26: "Migrations are versioned
+# and run as a Job before the new deployment rolls out"). pre-upgrade so it
+# also fires on `helm install` (which Helm treats as an upgrade-from-nothing
+# for hook purposes) and blocks the release if migrations fail.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "aiforge.fullname" . }}-migrate-{{ .Release.Revision }}
+  labels:
+    {{- include "aiforge.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        {{- include "aiforge.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: migrate
+          image: "{{ .Values.migration.image.repository }}:{{ .Values.migration.image.tag | default .Values.image.tag }}"
+          args:
+            - -database
+            - $(AIFORGE_DB_DSN)
+            - up
+          envFrom:
+            - secretRef:
+                name: {{ include "aiforge.fullname" . }}-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

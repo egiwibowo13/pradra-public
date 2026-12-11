@@ -1,0 +1,65 @@
+# Plugin isolation scaffolding (P-122). Applied once per environment into the
+# Training Plane. The per-invocation Job (and, for connector plugins, its egress
+# allow-policy) is stamped at runtime by the Go KubernetesRunner into THIS
+# namespace — this chart only lays down the standing guardrails that make the
+# namespace safe by default before any plugin runs.
+
+# The dedicated namespace plugin pods run in. Kept separate from the control
+# plane and training-runtime namespaces so a compromised plugin is boxed in.
+namespace:
+  # create=false when the namespace is provisioned out of band (e.g.
+  # deploy/bootstrap/namespaces.yaml). The other objects target `name`.
+  create: true
+  name: aiforge-plugins
+
+# Default-deny: every pod in the namespace gets NO ingress and NO egress unless
+# a per-invocation policy (created by the runner for connector plugins) adds a
+# narrow allow. This is the baseline the whole isolation story rests on.
+networkPolicy:
+  defaultDeny: true
+  # Allow DNS egress (kube-dns) so a connector plugin can resolve the hostnames
+  # in its declared egress allowlist. DNS only — not a data path. Set false to
+  # deny even DNS (the runner then passes IPs).
+  allowDNS: true
+  dnsNamespace: kube-system
+
+# Namespace-wide ceiling: the sum of every concurrent plugin Job's requests is
+# capped here, independent of what any single manifest asks for. This is the org
+# quota backstop against resource abuse (docs/future/03 Risks).
+resourceQuota:
+  enabled: true
+  requestsCPU: "8"
+  requestsMemory: 16Gi
+  limitsCPU: "16"
+  limitsMemory: 32Gi
+  # Hard cap on concurrent plugin pods.
+  pods: "20"
+
+# Per-container defaults and MAX. A manifest may request less; it can never
+# exceed the max (the LimitRange rejects the Job outright). Caps a single
+# runaway plugin.
+limitRange:
+  enabled: true
+  defaultCPU: "500m"
+  defaultMemory: 512Mi
+  maxCPU: "2"
+  maxMemory: 4Gi
+
+# The identity plugin pods run as. automountServiceAccountToken is FORCED false
+# on the pod spec by the runner, but the SA itself also opts out so nothing can
+# accidentally mount a Kubernetes API token into plugin code.
+serviceAccount:
+  name: aiforge-plugin
+
+# RBAC granting the CONTROL PLANE's service account permission to stamp and reap
+# invocation Jobs (and connector egress policies) in this namespace — and
+# nothing cluster-wide. Set controlPlaneServiceAccount to the aiforge chart's SA.
+rbac:
+  create: true
+  controlPlaneServiceAccount: aiforge
+  controlPlaneNamespace: aiforge
+
+# Render a sample invocation Job so `helm template` validates the pod contract
+# the runner produces (never enable in a real release — the runner owns Jobs).
+sampleJob:
+  enabled: false

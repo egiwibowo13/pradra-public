@@ -1,0 +1,42 @@
+# production overlay for deploy/helm/aiforge. Only bumped by CI after the
+# GitHub Environment "production" manual-approval gate passes
+# (.github/workflows/cd.yml deploy-production job).
+image:
+  repository: aiforge/aiforge
+  tag: REPLACE_ME
+
+replicaCount: 3
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 65
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: aiforge.example.com
+  tls:
+    enabled: true
+    secretName: aiforge-production-tls
+
+env:
+  logLevel: warn
+  otelSampleRatio: "0.1"
+  predictionHistoryRetention: 2160h   # 90d, production retention differs from dev/staging default 30d
+
+externalSecret:
+  enabled: false

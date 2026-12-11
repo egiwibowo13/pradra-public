@@ -1,0 +1,53 @@
+# Alertmanager config for AIForge.
+#
+# Alerts route to Telegram so you get a push on your phone when a rule fires
+# (prediction error rate, latency, drift, budget — see alert-rules.yml).
+# Silence/ack via the Alertmanager UI at :9093.
+#
+# Setup (once):
+#   1. Telegram: message @BotFather -> /newbot -> copy the bot token.
+#   2. Add the bot to a chat/channel, send it any message, then open
+#      https://api.telegram.org/bot<TOKEN>/getUpdates and copy the numeric
+#      chat.id (a group id is negative, e.g. -1001234567890).
+#   3. Put the token (token only, no quotes/newline) in:
+#        observability/telegram_token   (git-ignored)
+#   4. Replace chat_id below with your numeric id.
+#   5. Restart: docker compose -f docker-compose.observability.yml up -d alertmanager
+#
+# The stub `webhook` receiver is kept as a local-dev fallback (see routes).
+route:
+  receiver: telegram
+  group_by: ["alertname", "deployment_id"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical alerts nag more often until resolved.
+    - matchers:
+        - severity="critical"
+      receiver: telegram
+      repeat_interval: 1h
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      # Token read from a file so it is never committed to git.
+      - bot_token_file: /etc/alertmanager/telegram_token
+        chat_id: 662969031
+        parse_mode: HTML
+        send_resolved: true
+        message: |
+          <b>[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}</b>
+          {{ range .Alerts -}}
+          severity: {{ .Labels.severity }}
+          {{ .Annotations.summary }}
+          {{ if .Annotations.description }}{{ .Annotations.description }}{{ end }}
+          {{ end }}
+
+  # Fallback receiver: logs the payload and returns 200. Not routed to by
+  # default anymore; kept so `make up-obs` still has a valid target if you
+  # switch `route.receiver` back to `webhook` while testing without Telegram.
+  - name: webhook
+    webhook_configs:
+      - url: http://webhook:8080/
+        send_resolved: true

@@ -1,0 +1,60 @@
+# Dev + staging: automated sync (docs/26 CD table — dev auto on green build,
+# staging auto after dev smoke tests). The CI promotion pipeline
+# (.github/workflows/cd.yml) is what actually gates "after smoke tests pass"
+# — it only commits the staging image.tag bump once dev smoke passes, so
+# Argo CD auto-syncing staging the moment that commit lands is correct.
+#
+# REPLACE repoURL below with this repo's real remote before applying.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: aiforge-nonprod
+  namespace: argocd
+spec:
+  generators:
+    - matrix:
+        generators:
+          - list:
+              elements:
+                - env: dev
+                  namespace: aiforge-dev
+                - env: staging
+                  namespace: aiforge-staging
+          - list:
+              elements:
+                - component: aiforge
+                - component: training-runtime
+                - component: web
+  template:
+    metadata:
+      name: "aiforge-{{env}}-{{component}}"
+      namespace: argocd
+      labels:
+        aiforge.io/environment: "{{env}}"
+        aiforge.io/component: "{{component}}"
+    spec:
+      project: aiforge
+      source:
+        repoURL: https://github.com/REPLACE_ME/ai-forge.git
+        targetRevision: main
+        path: "deploy/helm/{{component}}"
+        helm:
+          valueFiles:
+            - values.yaml
+            - "../../environments/{{env}}/values-{{component}}.yaml"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{namespace}}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=false
+          - PrunePropagationPolicy=foreground
+        retry:
+          limit: 3
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 2m

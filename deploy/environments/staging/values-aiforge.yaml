@@ -1,0 +1,40 @@
+# staging overlay for deploy/helm/aiforge. Bumped automatically by the CI
+# promotion pipeline after dev smoke tests pass (docs/26 CI/CD: "Deploy to
+# staging" is automatic on green dev smoke).
+image:
+  repository: aiforge/aiforge
+  tag: REPLACE_ME
+
+replicaCount: 2
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: staging.aiforge.example.com
+  tls:
+    enabled: true
+    secretName: aiforge-staging-tls
+
+env:
+  logLevel: info
+  otelSampleRatio: "0.5"
+
+externalSecret:
+  enabled: false

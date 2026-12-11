@@ -1,0 +1,17 @@
+image:
+  repository: aiforge/web
+  tag: REPLACE_ME
+
+replicaCount: 3
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+ingress:
+  enabled: true
+  className: nginx
+  host: aiforge.example.com
+  tls:
+    enabled: true
+    secretName: aiforge-production-tls

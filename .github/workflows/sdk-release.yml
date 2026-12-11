@@ -1,0 +1,102 @@
+name: SDK Release
+
+# Publishes the three client SDKs (P-087) on a semver tag aligned with the API
+# version. Tag `sdk-vX.Y.Z` to release; keep X.Y.Z equal to openapi/aiforge.yaml
+# info.version and to each package's own version field (see sdks/README.md).
+#
+# The publish steps are gated on secrets/OIDC that are not provisioned yet, so a
+# tag pushed before then runs the build+test steps and no-ops the upload — the
+# jobs are validation-safe until credentials exist. See sdks/README.md.
+
+on:
+  push:
+    tags: ["sdk-v*"]
+  workflow_dispatch: {}
+
+jobs:
+  python:
+    name: Publish Python SDK
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # PyPI Trusted Publishing (OIDC) — no long-lived token
+    defaults:
+      run:
+        working-directory: sdks/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tooling
+        run: pip install build pytest
+      - name: Test
+        run: python -m pytest -q
+      - name: Build sdist + wheel
+        run: python -m build
+      - name: Publish to PyPI
+        if: startsWith(github.ref, 'refs/tags/sdk-v')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdks/python/dist/
+          # Trusted Publishing: configure the PyPI project's publisher to this
+          # repo/workflow. Falls back to no-op if the project isn't linked yet.
+          skip-existing: true
+
+  typescript:
+    name: Publish TypeScript SDK
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm provenance
+    defaults:
+      run:
+        working-directory: sdks/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Install
+        run: npm install
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Publish to npm
+        if: ${{ startsWith(github.ref, 'refs/tags/sdk-v') && env.NPM_TOKEN != '' }}
+        run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  go:
+    name: Tag & warm Go module
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdks/go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.21"
+      - name: Test
+        run: go test ./...
+      # A Go module is "published" by its git tag. The SDK lives in a subdir, so
+      # its module tag is `sdks/go/vX.Y.Z` (not the `sdk-vX.Y.Z` trigger tag).
+      - name: Tag module path & warm the proxy
+        if: startsWith(github.ref, 'refs/tags/sdk-v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ver="${GITHUB_REF_NAME#sdk-}"        # sdk-v0.1.0 -> v0.1.0
+          modtag="sdks/go/${ver}"
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git rev-parse "$modtag" >/dev/null 2>&1; then
+            echo "module tag $modtag already exists"; exit 0
+          fi
+          git tag "$modtag"
+          git push origin "$modtag"
+          # Best-effort proxy warm; ignore failure on private/unlisted repos.
+          GOPROXY=proxy.golang.org go list -m "github.com/aiforge/aiforge-go@${ver}" || true

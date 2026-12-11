@@ -1,0 +1,67 @@
+{{- if .Values.sampleJob.enabled }}
+# SAMPLE ONLY (sampleJob.enabled=false in real releases). This is the exact pod
+# contract the Go KubernetesRunner stamps per invocation — kept here so
+# `helm template` validates the security-critical fields and an operator can see
+# what a plugin pod looks like. The runner fills digest/args/env/limits from the
+# Invocation + manifest; this sample uses placeholders.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: plugin-inv-sample
+  namespace: {{ include "plugin-runner.namespace" . }}
+  labels:
+    {{- include "plugin-runner.podLabels" . | nindent 4 }}
+spec:
+  # Wall-time kill (from manifest.resources.wall_time_sec_max).
+  activeDeadlineSeconds: 600
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels:
+        {{- include "plugin-runner.podLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      # No Kubernetes API token — plugin code cannot reach the API server.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: plugin
+          # Pinned by digest — never a mutable tag.
+          image: registry.example.com/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          args: ["/run", "train"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # ONLY the scoped staging token + non-secret payload refs + declared
+            # config keys. No platform DB DSN, no long-lived storage creds.
+            - name: AIFORGE_PLUGIN_INPUT_PREFIX
+              value: "plugin-io/ws/<uuid>/in/"
+            - name: AIFORGE_PLUGIN_OUTPUT_PREFIX
+              value: "plugin-io/ws/<uuid>/out/"
+            - name: AIFORGE_PLUGIN_SCOPED_TOKEN
+              value: "<short-lived-scoped-token>"
+          resources:
+            requests:
+              cpu: "500m"
+              memory: 512Mi
+            limits:
+              cpu: "500m"
+              memory: 512Mi
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+      volumes:
+        # Writable scratch since the root fs is read-only.
+        - name: scratch
+          emptyDir: {}
+{{- end }}

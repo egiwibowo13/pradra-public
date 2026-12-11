@@ -1,0 +1,210 @@
+# Prometheus alerting rules for AIForge prediction serving (P-072).
+# Built on the per-deployment metrics from P-070. Both alerts group by
+# deployment_id so each deployment fires independently, and resolve
+# automatically when the condition clears.
+groups:
+  - name: prediction-operational
+    rules:
+      # Error rate over the last 5m exceeds 5% for a deployment. clamp_min
+      # avoids a divide-by-zero when a deployment has no traffic.
+      - alert: PredictionHighErrorRate
+        expr: |
+          sum by (deployment_id) (rate(prediction_errors_total[5m]))
+            / clamp_min(sum by (deployment_id) (rate(prediction_requests_total[5m])), 0.0001)
+            > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High prediction error rate on deployment {{ $labels.deployment_id }}"
+          description: "Error rate exceeded 5% over the last 5m."
+
+      # p95 serving latency exceeds the P-062 budget (300ms) for a deployment.
+      - alert: PredictionHighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, deployment_id) (rate(prediction_latency_seconds_bucket[5m]))
+          ) > 0.3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 prediction latency on deployment {{ $labels.deployment_id }}"
+          description: "p95 latency exceeded 300ms over the last 5m."
+
+  # Drift alerts (P-082). Unlike the operational rules above, these are not
+  # sampled from traffic: the drift job writes drift_* gauges once per run,
+  # against the training distribution frozen in the model's dataset version.
+  #
+  # The gauges are only published for a run that actually computed scores; a
+  # skipped or failed run deletes them. So `absent`-style staleness is a
+  # separate alert, and a drift alert never fires on a stale value.
+  #
+  # `for:` is deliberately longer than the drift job interval (1h default) so a
+  # single run cannot fire an alert on its own — a threshold breach has to
+  # survive a re-evaluation against fresh traffic.
+  - name: prediction-drift
+    rules:
+      # Data drift: the worst input feature's PSI. 0.2 is the conventional
+      # "significant shift" band and matches the docs/16 alert example.
+      - alert: DataDriftHigh
+        expr: drift_dataset_score > 0.2
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Data drift on deployment {{ $labels.deployment_id }}"
+          description: "Worst-feature PSI against the training distribution exceeded 0.2."
+
+      # Model drift: the live prediction distribution has moved away from the
+      # training target distribution. Critical, because a shifted output
+      # distribution changes what downstream consumers act on even when the
+      # inputs look unchanged (docs/16 concept drift).
+      - alert: ModelDriftHigh
+        expr: drift_prediction_score > 0.2
+        for: 2h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Model drift on deployment {{ $labels.deployment_id }}"
+          description: "Prediction-distribution PSI against the training target distribution exceeded 0.2."
+
+      # A deployment whose drift has not been evaluated in 6h is unmonitored,
+      # which looks identical to "not drifting" on the two rules above. Catch
+      # the silence rather than trusting it: the job is dead, the deployment has
+      # no traffic, or its baseline cannot be built.
+      - alert: DriftEvaluationStale
+        expr: time() - drift_last_run_timestamp_seconds > 6 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Drift evaluation stale on deployment {{ $labels.deployment_id }}"
+          description: "No drift run has completed for this deployment in over 6h."
+
+  # Generative token/cost budgets (P-145). Budgets hard-stop the serving path
+  # with a 429 at 100%; these alerts warn before that so an operator can raise
+  # the cap or investigate spend before predictions start failing. Both gauges
+  # are published per budget scope (capability, org) by the accounting writer.
+  - name: generative-cost
+    rules:
+      # Spend has reached 80% of the configured USD budget for a scope. Warn
+      # early — the hard stop at 100% returns 429 to callers.
+      - alert: GenerativeBudgetNearExhaustion
+        expr: generative_budget_spent_usd / (generative_budget_limit_usd > 0) >= 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Generative {{ $labels.scope }} budget {{ $labels.scope_id }} near exhaustion"
+          description: "Current-period spend has reached 80% of the configured USD budget; predictions are hard-stopped at 100%."
+
+      # Spend has hit or passed the USD budget: the scope is now being
+      # hard-stopped with 429 on every generative prediction.
+      - alert: GenerativeBudgetExhausted
+        expr: generative_budget_spent_usd / (generative_budget_limit_usd > 0) >= 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Generative {{ $labels.scope }} budget {{ $labels.scope_id }} exhausted"
+          description: "Spend has reached the configured USD budget; generative predictions for this scope return 429 until the period resets or the cap is raised."
+
+  # Agent runs (P-162). Same posture as drift: rates are computed only where
+  # there is traffic (increase() over a window); an idle agent produces no
+  # series and therefore no fabricated health, and the violation/failure rules
+  # fire only on real evidence.
+  - name: agent-monitoring
+    rules:
+      # More than half of a capability's terminal runs failed over the last
+      # hour, with at least a handful of runs to judge by.
+      - alert: AgentHighFailureRate
+        expr: |
+          (
+            sum by (capability_id) (increase(agent_runs_total{status!="succeeded"}[1h]))
+            /
+            sum by (capability_id) (increase(agent_runs_total[1h]))
+          ) > 0.5
+          and
+          sum by (capability_id) (increase(agent_runs_total[1h])) >= 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent {{ $labels.capability_id }} failing most runs"
+          description: "Over half of this agent's runs in the last hour ended failed/expired/cancelled."
+
+      # Guardrail violations (unknown tools, invalid args, permission denials)
+      # are the agent probing its boundaries — a spike is a prompt/tooling
+      # regression or an abuse signal, either way worth eyes.
+      - alert: AgentViolationSpike
+        expr: sum by (capability_id) (increase(agent_violations_total[1h])) > 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent {{ $labels.capability_id }} guardrail violation spike"
+          description: "More than 10 guardrail violations in the last hour for this agent capability."
+
+      # Agent spend accelerating: more than $10 in an hour for one capability.
+      # The per-run/per-day/monthly budgets hard-stop eventually; this warns an
+      # operator while the spend curve is still shallow.
+      - alert: AgentCostSpike
+        expr: sum by (capability_id) (increase(agent_cost_usd_total[1h])) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent {{ $labels.capability_id }} cost spike"
+          description: "This agent capability spent more than $10 in the last hour."
+
+  # Host-level alerts (P-090). These need node-exporter, which only runs in the
+  # VPS stack (docker-compose.vps.yml) — in the dev observability stack the
+  # metrics are absent, the expressions return no series, and nothing fires.
+  # That is the intended behaviour, not a gap.
+  - name: host-resources
+    rules:
+      # On-box MinIO (P-090) puts datasets, model artifacts and batch results on
+      # the same 60GB disk as everything else. A full disk is a data-path outage:
+      # uploads fail, training artifacts fail to persist, Postgres is fine but
+      # useless. 15% on a 60GB box is ~9GB — enough runway to prune images or
+      # drop AIFORGE_PREDICTION_HISTORY_RETENTION before writes start failing.
+      - alert: HostDiskFillingUp
+        expr: |
+          min by (instance, mountpoint) (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}, 1)
+          ) < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} below 15% free"
+          description: "Less than 15% free on {{ $labels.mountpoint }}. Object storage lives on this box until the S3 move — prune docker images, mirror and expire old datasets, or lower AIFORGE_PREDICTION_HISTORY_RETENTION."
+
+      # Critical tier: at 5% the box is minutes from write failures.
+      - alert: HostDiskAlmostFull
+        expr: |
+          min by (instance, mountpoint) (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}, 1)
+          ) < 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} below 5% free"
+          description: "Writes are about to fail on {{ $labels.mountpoint }}. Free space now."
+
+      # 4GB box, no HA. Sustained low memory means the next training spike gets
+      # OOM-killed (the runtime's mem_limit contains it, but the job dies).
+      - alert: HostMemoryLow
+        expr: |
+          node_memory_MemAvailable_bytes
+          / clamp_min(node_memory_MemTotal_bytes, 1) < 0.10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host memory below 10% available"
+          description: "Under 10% available RAM for 15m. A training spike will be OOM-killed. Check for a runaway container."

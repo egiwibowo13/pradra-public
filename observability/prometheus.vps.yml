@@ -1,0 +1,39 @@
+# Prometheus scrape config for the VPS stack (docker-compose.vps.yml).
+# Unlike dev, the app runs as the `aiforge` container on the compose network,
+# so we scrape it by service name (not host.docker.internal).
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  # HTTP + per-deployment prediction metrics (P-070) and generative cost/budget
+  # metrics (P-145). Same /metrics endpoint as dev.
+  - job_name: aiforge
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["aiforge:8080"]
+        labels:
+          service: aiforge
+
+  # Host CPU/RAM/disk. Only present on the VPS stack — the `host-resources`
+  # alert group depends on it (P-090). On-box MinIO means the disk filling up
+  # is a data-path failure, not a housekeeping annoyance.
+  - job_name: node
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          service: node
+
+  # MinIO exposes Prometheus metrics unauthenticated at this path only when
+  # MINIO_PROMETHEUS_AUTH_TYPE=public; it isn't set, so the bucket/disk metrics
+  # come from node-exporter's view of the volume instead. Nothing to scrape here.
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

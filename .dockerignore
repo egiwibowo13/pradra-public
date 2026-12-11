@@ -1,0 +1,45 @@
+# Build artifacts
+bin/
+dist/
+*.exe
+*.test
+*.out
+
+# Version control and CI
+.git/
+.github/
+.gitignore
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local env and data
+.env
+.env.*
+!.env.example
+/data/
+/tmp/
+
+# Node / frontend (not needed for the Go control-plane image)
+node_modules/
+# Listed separately: .dockerignore patterns are anchored to the context root, so
+# `node_modules/` above does NOT match web/node_modules. This matters now that
+# the web image builds from the repo root (see web/Dockerfile) — without it,
+# hundreds of MB of installed deps ship into the build context on every build.
+web/node_modules/
+web/dist/
+web/build/
+
+# Docs and plans not needed at runtime
+docs/
+plans/
+PLAN.md
+README.md
+
+# Local docker compose overrides (configs are bind-mounted in dev, not needed in image)
+docker-compose.yml
+docker-compose.observability.yml
+observability/

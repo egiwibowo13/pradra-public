@@ -1,0 +1,6 @@
+__pycache__/
+*.egg-info/
+.venv/
+# `pip install .` inside a container with this directory bind-mounted leaves a
+# root-owned build/ behind (the documented way to run this suite's tests).
+build/

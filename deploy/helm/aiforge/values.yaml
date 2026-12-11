@@ -1,0 +1,100 @@
+# Default values for the aiforge control-plane chart. Environment-specific
+# overrides live in deploy/environments/<env>/values-aiforge.yaml and are
+# passed to `helm upgrade -f`. Fields never set here: anything secret — see
+# `externalSecret` below.
+
+# Service/Deployment name is pinned to "aiforge" (not release-name-derived)
+# because web's nginx.conf proxies to http://aiforge:8080 by short DNS name
+# within the namespace. One release per namespace; namespace is what
+# isolates environments, not the release name.
+fullnameOverride: aiforge
+
+image:
+  repository: aiforge/aiforge
+  tag: ""            # required per environment (git SHA) — chart install fails without it
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+serviceAccount:
+  create: true
+  annotations: {}
+
+service:
+  port: 8080
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+ingress:
+  enabled: false
+  className: nginx
+  host: ""
+  annotations: {}
+  tls:
+    enabled: false
+    secretName: ""
+
+networkPolicy:
+  enabled: true
+
+# Non-secret application config → ConfigMap → envFrom. Keys map 1:1 to
+# internal/pkg/config env vars (AIFORGE_*).
+env:
+  httpAddr: ":8080"
+  logLevel: info
+  shutdownTimeout: 15s
+  accessTokenTTL: 15m
+  refreshTokenTTL: 168h
+  datasetUploadMaxMB: "512"
+  storageBucket: aiforge
+  storageRegion: us-east-1
+  storageUseSSL: "true"
+  trainingWorkerEnabled: "true"
+  trainingRuntimeURL: "http://aiforge-training-runtime:9002"
+  otelSampleRatio: "1.0"
+  otelExporterEndpoint: ""
+  natsURL: ""
+  predictionHistoryBuffer: "1024"
+  predictionHistoryRetention: 720h
+  predictionHistoryCleanupInterval: 1h
+
+# Secret application config (DB DSN, JWT secret, storage keys, NATS creds if
+# any) is deliberately NOT set via values — docs/25 Secrets Rules forbid
+# secrets in configuration. The chart expects a Secret named
+# "aiforge-secrets" to exist in the target namespace with keys:
+#   AIFORGE_DB_DSN, AIFORGE_JWT_SECRET, AIFORGE_REDIS_ADDR,
+#   AIFORGE_STORAGE_ENDPOINT, AIFORGE_STORAGE_ACCESS_KEY,
+#   AIFORGE_STORAGE_SECRET_KEY
+# Either created manually (kubectl create secret) or via the ExternalSecret
+# below (External Secrets Operator, https://external-secrets.io).
+externalSecret:
+  enabled: false
+  secretStoreRef:
+    name: aiforge-secret-store
+    kind: ClusterSecretStore
+  refreshInterval: 1h
+  # Remote key per local key, e.g. Vault path "secret/data/aiforge/dev/db-dsn".
+  # Populate per environment in the values overlay.
+  remoteKeys: {}
+
+migration:
+  enabled: true
+  image:
+    repository: aiforge/migrations
+    tag: ""           # defaults to image.tag when unset

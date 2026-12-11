@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1.7
+# AIForge migrations runner image (docs/26 Image Organization: aiforge/migrations).
+#
+# Wraps golang-migrate with this repo's migrations/ baked in, so the
+# migration Job in deploy/helm/aiforge doesn't need to mount a volume or
+# clone the repo at deploy time — the migrations directory travels with the
+# image and is versioned alongside the app image tag.
+#
+# WHY BUILD migrate FROM SOURCE INSTEAD OF `FROM migrate/migrate:vX`:
+# the upstream image is cut rarely, so it ships a Go toolchain and dependency
+# set that are stale the moment it lands — Trivy fails the release build on
+# HIGH/CRITICAL findings in a binary we don't control (this was a real red
+# deploy, not a hypothetical). Building it here also drops every driver we
+# don't use: the `postgres,file` tags pull in only lib/pq, so the ssh/grpc/
+# oauth2/jwt trees (dragged in by the gcs/spanner/cloud sources) never enter
+# the image at all. Same toolchain and same scratch base as Dockerfile.
+#
+# Build: docker build -f Dockerfile.migrations -t aiforge/migrations:<tag> .
+
+ARG GO_VERSION=1.26
+ARG MIGRATE_VERSION=v4.19.1
+
+# --- build stage -------------------------------------------------------------
+FROM golang:${GO_VERSION}-alpine AS build
+ARG MIGRATE_VERSION
+
+# Drivers are opt-in via build tags: `postgres` (the only database this
+# platform targets) and `file` (migrations ship in the image). Adding a tag
+# here re-adds that driver's whole dependency tree — check what it costs.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go install \
+      -trimpath \
+      -tags 'postgres file' \
+      -ldflags "-s -w -X main.Version=${MIGRATE_VERSION}" \
+      github.com/golang-migrate/migrate/v4/cmd/migrate@${MIGRATE_VERSION}
+
+# Managed Postgres is reached over TLS (sslmode=require), so the cert bundle is
+# load-bearing, not decoration.
+RUN mkdir -p /out/etc/ssl/certs \
+ && cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/certs/
+
+# --- runtime stage -----------------------------------------------------------
+FROM scratch AS runtime
+# /etc/passwd is absent on scratch; run as a fixed non-root UID:GID.
+USER 65532:65532
+
+COPY --from=build /go/bin/migrate /usr/local/bin/migrate
+COPY --from=build /out/etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY migrations /migrations
+
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+
+ENTRYPOINT ["migrate", "-path", "/migrations"]
+CMD ["-help"]

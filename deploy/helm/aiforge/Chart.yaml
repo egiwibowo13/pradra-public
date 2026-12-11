@@ -1,0 +1,6 @@
+apiVersion: v2
+name: aiforge
+description: Pradra Studio control plane (Go modular monolith) — API gateway + all control-plane modules
+type: application
+version: 0.1.0
+appVersion: "dev"

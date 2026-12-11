@@ -1,0 +1,48 @@
+{
+  "name": "@pradra/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript SDK for Pradra Studio \u2014 call agents and predictions, and serve your own business code as agent tools via an outbound worker.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "api:gen": "openapi-typescript ../../openapi/aiforge.yaml -o src/schema.d.ts",
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "test": "node --test",
+    "prepublishOnly": "npm run build",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "pradra",
+    "aiforge",
+    "ai",
+    "agent",
+    "tools",
+    "rag",
+    "ml",
+    "prediction",
+    "sdk"
+  ],
+  "devDependencies": {
+    "openapi-typescript": "^7.8.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.8.0"
+  }
+}

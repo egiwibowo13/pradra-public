@@ -1,0 +1,55 @@
+# Namespaces per docs/26-deployment-architecture.md (Namespaces table).
+# Apply once, out of band, before Argo CD starts managing app manifests:
+#   kubectl apply -f deploy/bootstrap/namespaces.yaml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiforge-system
+  labels:
+    app.kubernetes.io/part-of: aiforge
+    aiforge.io/plane: system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiforge-dev
+  labels:
+    app.kubernetes.io/part-of: aiforge
+    aiforge.io/environment: dev
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiforge-staging
+  labels:
+    app.kubernetes.io/part-of: aiforge
+    aiforge.io/environment: staging
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiforge-production
+  labels:
+    app.kubernetes.io/part-of: aiforge
+    aiforge.io/environment: production
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiforge-jobs
+  labels:
+    app.kubernetes.io/part-of: aiforge
+    aiforge.io/plane: jobs
+---
+# Dedicated, default-deny namespace for untrusted plugin code (P-122). Isolated
+# from the control plane and training-runtime so a compromised plugin is boxed
+# in. Guardrails are laid down by the plugin-runner chart; per-invocation Jobs
+# are stamped here by the KubernetesRunner.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiforge-plugins
+  labels:
+    app.kubernetes.io/part-of: aiforge
+    aiforge.io/plane: plugins

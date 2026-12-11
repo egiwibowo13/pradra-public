@@ -1,0 +1,66 @@
+# Environment
+.env
+.env.*
+!.env.example
+!.env.vps.example
+
+# Build artifacts
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Go workspace files (keep go.work out of repo by default)
+go.work
+go.work.sum
+
+# Frontend (web/)
+node_modules/
+web/dist/
+web/build/
+*.tsbuildinfo
+.pnpm-store/
+.parcel-cache/
+.vite/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Coverage
+coverage.out
+coverage.txt
+coverage/
+web/coverage/
+
+# Local data
+/data/
+/tmp/
+
+# SDKs (sdks/) build artifacts
+sdks/*/dist/
+sdks/python/build/
+sdks/python/*.egg-info/
+__pycache__/
+*.egg-info/
+# Regenerated from the OpenAPI spec via `npm run api:gen`; not committed.
+sdks/typescript/src/schema.d.ts
+
+# Alertmanager Telegram bot token (secret)
+observability/telegram_token
+
+# VPS deployment secrets (.env.vps) and the CI-written image-tag file
+# (.env.vps.images). Both live only on the box. Covered by `.env.*` above;
+# listed explicitly so the intent survives a future .gitignore edit.
+.env.vps
+.env.vps.images
+.env.vps.images.prev
+
+graphify-out/cost.json        # local only
+graphify-out/cache        # optional: commit for speed, skip to keep repo small
+
+# Built binary
+/aiforge

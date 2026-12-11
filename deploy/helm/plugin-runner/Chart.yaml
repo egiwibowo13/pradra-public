@@ -1,0 +1,6 @@
+apiVersion: v2
+name: plugin-runner
+description: Pradra Studio plugin isolation scaffolding (P-122) — a dedicated, default-deny namespace in the Training Plane where the control plane stamps one short-lived, network-isolated, resource-capped Job per plugin invocation. Plugins run code the platform did not write; this chart provides the standing guardrails (default-deny NetworkPolicy, ResourceQuota, LimitRange, no-token ServiceAccount, scoped RBAC). The per-invocation Job/egress objects are created dynamically by the KubernetesRunner, not by Helm.
+type: application
+version: 0.1.0
+appVersion: "dev"

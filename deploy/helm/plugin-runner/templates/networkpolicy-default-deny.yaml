@@ -1,0 +1,39 @@
+{{- if .Values.networkPolicy.defaultDeny }}
+# Baseline: deny ALL ingress and ALL egress for every plugin pod. A connector
+# plugin that declares egress destinations gets an additional, narrow allow
+# NetworkPolicy stamped alongside its Job by the KubernetesRunner (policies are
+# additive in Kubernetes). Algorithm/metric/transform plugins never get one, so
+# they have no network at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: plugin-default-deny
+  namespace: {{ include "plugin-runner.namespace" . }}
+  labels:
+    {{- include "plugin-runner.labels" . | nindent 4 }}
+spec:
+  # Selects every plugin pod (podLabels are stamped on each invocation pod).
+  podSelector:
+    matchLabels:
+      aiforge.io/plugin: "true"
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  {{- if .Values.networkPolicy.allowDNS }}
+  egress:
+    # DNS resolution only, so a connector's egress-allow policy can name hosts.
+    # Not a data path.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}

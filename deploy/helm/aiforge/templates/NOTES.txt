@@ -1,0 +1,8 @@
+aiforge control plane deployed in namespace {{ .Release.Namespace }}.
+
+Check rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "aiforge.fullname" . }}
+
+Health:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aiforge.fullname" . }} 8080:{{ .Values.service.port }}
+  curl localhost:8080/healthz && curl localhost:8080/readyz

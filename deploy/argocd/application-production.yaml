@@ -1,0 +1,83 @@
+# Production: no `syncPolicy.automated` block on purpose — this is the
+# manual-approval gate (docs/26: "production: Manual approval, then rolling
+# update"). Argo CD will show these Applications as OutOfSync once CI bumps
+# deploy/environments/production/values-*.yaml, but will NOT auto-deploy.
+# The .github/workflows/cd.yml deploy-production job (gated by the GitHub
+# Environment "production" required reviewer) runs `argocd app sync` for
+# each of these after approval.
+#
+# REPLACE repoURL below with this repo's real remote before applying.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aiforge-production-aiforge
+  namespace: argocd
+  labels:
+    aiforge.io/environment: production
+    aiforge.io/component: aiforge
+spec:
+  project: aiforge
+  source:
+    repoURL: https://github.com/REPLACE_ME/ai-forge.git
+    targetRevision: main
+    path: deploy/helm/aiforge
+    helm:
+      valueFiles:
+        - values.yaml
+        - ../../environments/production/values-aiforge.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aiforge-production
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=false
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aiforge-production-training-runtime
+  namespace: argocd
+  labels:
+    aiforge.io/environment: production
+    aiforge.io/component: training-runtime
+spec:
+  project: aiforge
+  source:
+    repoURL: https://github.com/REPLACE_ME/ai-forge.git
+    targetRevision: main
+    path: deploy/helm/training-runtime
+    helm:
+      valueFiles:
+        - values.yaml
+        - ../../environments/production/values-training-runtime.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aiforge-production
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=false
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aiforge-production-web
+  namespace: argocd
+  labels:
+    aiforge.io/environment: production
+    aiforge.io/component: web
+spec:
+  project: aiforge
+  source:
+    repoURL: https://github.com/REPLACE_ME/ai-forge.git
+    targetRevision: main
+    path: deploy/helm/web
+    helm:
+      valueFiles:
+        - values.yaml
+        - ../../environments/production/values-web.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aiforge-production
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=false

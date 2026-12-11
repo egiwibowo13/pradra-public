@@ -1,0 +1,25 @@
+# Plugin isolation scaffolding — production. Full caps; the namespace is
+# provisioned out of band (bootstrap) and the prod control plane stamps Jobs.
+namespace:
+  create: false
+  name: aiforge-plugins
+
+rbac:
+  create: true
+  controlPlaneServiceAccount: aiforge
+  controlPlaneNamespace: aiforge-production
+
+resourceQuota:
+  enabled: true
+  requestsCPU: "8"
+  requestsMemory: 16Gi
+  limitsCPU: "16"
+  limitsMemory: 32Gi
+  pods: "20"
+
+limitRange:
+  enabled: true
+  defaultCPU: "500m"
+  defaultMemory: 512Mi
+  maxCPU: "2"
+  maxMemory: 4Gi

@@ -1,0 +1,35 @@
+[project]
+name = "aiforge-training-runtime"
+version = "0.1.0"
+description = "AIForge Python training runtime: executes training jobs from the Go control plane."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "scikit-learn>=1.5",
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "joblib>=1.4",
+    "boto3>=1.34",
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+]
+boosting = [
+    "xgboost>=2.0",
+    "lightgbm>=4.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["aiforge_runtime*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

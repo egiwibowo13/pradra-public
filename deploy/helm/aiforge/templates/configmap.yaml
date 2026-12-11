@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aiforge.fullname" . }}-config
+  labels:
+    {{- include "aiforge.labels" . | nindent 4 }}
+data:
+  AIFORGE_HTTP_ADDR: {{ .Values.env.httpAddr | quote }}
+  AIFORGE_LOG_LEVEL: {{ .Values.env.logLevel | quote }}
+  AIFORGE_SHUTDOWN_TIMEOUT: {{ .Values.env.shutdownTimeout | quote }}
+  AIFORGE_ACCESS_TOKEN_TTL: {{ .Values.env.accessTokenTTL | quote }}
+  AIFORGE_REFRESH_TOKEN_TTL: {{ .Values.env.refreshTokenTTL | quote }}
+  AIFORGE_DATASET_UPLOAD_MAX_MB: {{ .Values.env.datasetUploadMaxMB | quote }}
+  AIFORGE_STORAGE_BUCKET: {{ .Values.env.storageBucket | quote }}
+  AIFORGE_STORAGE_REGION: {{ .Values.env.storageRegion | quote }}
+  AIFORGE_STORAGE_USE_SSL: {{ .Values.env.storageUseSSL | quote }}
+  AIFORGE_TRAINING_WORKER_ENABLED: {{ .Values.env.trainingWorkerEnabled | quote }}
+  AIFORGE_TRAINING_RUNTIME_URL: {{ .Values.env.trainingRuntimeURL | quote }}
+  AIFORGE_OTEL_SAMPLE_RATIO: {{ .Values.env.otelSampleRatio | quote }}
+  AIFORGE_OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.env.otelExporterEndpoint | quote }}
+  AIFORGE_NATS_URL: {{ .Values.env.natsURL | quote }}
+  AIFORGE_PREDICTION_HISTORY_BUFFER: {{ .Values.env.predictionHistoryBuffer | quote }}
+  AIFORGE_PREDICTION_HISTORY_RETENTION: {{ .Values.env.predictionHistoryRetention | quote }}
+  AIFORGE_PREDICTION_HISTORY_CLEANUP_INTERVAL: {{ .Values.env.predictionHistoryCleanupInterval | quote }}

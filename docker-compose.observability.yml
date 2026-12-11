@@ -1,0 +1,112 @@
+# Optional observability stack for AIForge local dev.
+# Bring it up with: make up-obs
+# Requires the base stack to be running (make up) for shared network.
+#
+# AIForge (run on the host via `make run`) exports /metrics (Prometheus) and
+# OTLP/HTTP traces on 4318 (Tempo). Logs are structured JSON on stdout; point
+# Loki at a file via a promtail sidecar if you want them in Grafana later.
+
+networks:
+  aiforge:
+    name: aiforge
+    external: true
+
+volumes:
+  prometheus_data:
+  tempo_data:
+  loki_data:
+  grafana_data:
+  alertmanager_data:
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: aiforge-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      - prometheus_data:/prometheus
+    networks: [aiforge]
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: aiforge-alertmanager
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./observability/telegram_token:/etc/alertmanager/telegram_token:ro
+      - alertmanager_data:/alertmanager
+    depends_on:
+      - webhook
+    networks: [aiforge]
+
+  # Stub webhook receiver: logs each alert payload and returns 200. Stands in
+  # for a real chat/email/pager integration in the MVP.
+  webhook:
+    image: mendhak/http-https-echo:31
+    container_name: aiforge-webhook
+    restart: unless-stopped
+    environment:
+      HTTP_PORT: "8080"
+    networks: [aiforge]
+
+  tempo:
+    image: grafana/tempo:2.6.0
+    container_name: aiforge-tempo
+    restart: unless-stopped
+    command:
+      - -config.file=/etc/tempo.yaml
+    ports:
+      - "${OTLP_HTTP_PORT:-4318}:4318"   # OTLP/HTTP (aiforge sends traces here)
+      - "${TEMPO_PORT:-3200}:3200"      # Tempo API / Grafana datasource
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    networks: [aiforge]
+
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: aiforge-loki
+    restart: unless-stopped
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./observability/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    networks: [aiforge]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: aiforge-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - ./observability/grafana-dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
+      - ./observability/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+    networks: [aiforge]

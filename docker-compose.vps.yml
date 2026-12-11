@@ -1,0 +1,269 @@
+# AIForge — production-ish stack for a small VPS (2 vCPU / 4GB / 60GB).
+#
+# Postgres is EXTERNAL/managed (see .env.vps). Object storage (MinIO) runs HERE
+# for now — see P-090; it moves to a dedicated S3/R2 bucket next month, which is
+# a 4-env-var change (docs/DEPLOY_VPS.md § Migrating to dedicated S3), not a
+# code change. Everything else is the stateless-ish compute: control-plane app,
+# Python runtime, queue, cache, web, and a trimmed monitoring set (Prometheus +
+# Alertmanager + node-exporter). No Tempo/Loki/Grafana to save RAM.
+#
+# Images are pushed to GHCR by .github/workflows/deploy-vps.yml on a `v*` tag
+# and pinned per-deploy in .env.vps.images. `make image-build-all` is break-glass.
+#
+# Run:
+#   docker compose --env-file .env.vps --env-file .env.vps.images \
+#     -f docker-compose.vps.yml up -d
+#
+# BOTH --env-file flags are required (later file wins):
+#   .env.vps         — every application secret. Installed by the deploy workflow
+#                      from the ENV_VPS GitHub secret, which is its single source
+#                      of truth: hand-edit it here and the next deploy silently
+#                      reverts you. Also read by the app container via env_file.
+#   .env.vps.images  — written by deploy/vps/deploy.sh, only the 4 image refs.
+# Split because they change on different clocks: image refs every deploy, secrets
+# essentially never.
+
+name: aiforge
+
+x-logging: &default-logging
+    driver: json-file
+    options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+    aiforge:
+        name: aiforge
+
+volumes:
+    redis_data:
+    nats_data:
+    prometheus_data:
+    alertmanager_data:
+    # Datasets, model artifacts, batch-prediction results. Until the move to a
+    # dedicated S3 this is the ONLY volume on the box whose loss is real data
+    # loss (redis = cache, nats = recoverable in-flight jobs, Postgres = managed).
+    # Single disk, no replication. Mirror it off-box weekly — see docs/DEPLOY_VPS.md.
+    minio_data:
+
+services:
+    # One-shot: apply DB migrations against the managed Postgres, then exit.
+    # `up` is idempotent — safe to run every deploy.
+    migrate:
+        image: ${MIGRATIONS_IMAGE:-aiforge/migrations:dev}
+        container_name: aiforge-migrate
+        command: ["-database", "${AIFORGE_DB_DSN}", "up"]
+        restart: "no"
+        networks: [aiforge]
+        logging: *default-logging
+
+    # Go control plane. Not published directly — reached via the web/nginx proxy.
+    aiforge:
+        image: ${AIFORGE_IMAGE:-aiforge/aiforge:dev}
+        container_name: aiforge-app
+        restart: unless-stopped
+        env_file: [.env.vps]
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            redis:
+                condition: service_healthy
+            nats:
+                condition: service_healthy
+            minio-init:
+                condition: service_completed_successfully
+        expose: ["8080"]
+        healthcheck:
+            # The binary probes itself: this image is `scratch` — no wget, no
+            # curl, no shell. A `wget` test cannot execute here at all, and
+            # Docker reports that as an unhealthy app, which is a lie about a
+            # process that is serving fine. deploy.sh waits on this status, so
+            # the lie failed the deploy.
+            test: ["CMD", "aiforge", "healthcheck"]
+            interval: 10s
+            timeout: 3s
+            retries: 6
+        networks: [aiforge]
+        logging: *default-logging
+
+    # Python training + inference runtime. Memory-capped so a training spike
+    # can be OOM-killed in isolation instead of taking the whole box down.
+    # Keep torch/tensorflow OUT of the image on this box (LightGBM default).
+    training-runtime:
+        image: ${RUNTIME_IMAGE:-aiforge/training-runtime:dev}
+        container_name: aiforge-runtime
+        restart: unless-stopped
+        depends_on:
+            minio-init:
+                condition: service_completed_successfully
+        expose: ["9002"]
+        mem_limit: 1500m
+        healthcheck:
+            test: ["CMD", "curl", "-fsS", "http://localhost:9002/healthz"]
+            interval: 15s
+            timeout: 3s
+            retries: 5
+        networks: [aiforge]
+        logging: *default-logging
+
+    # SPA + reverse proxy. nginx proxies /api,/healthz,/readyz to aiforge:8080
+    # and serves the built frontend for everything else.
+    #
+    # LOOPBACK ONLY, and NOT port 80 — same rule as minio below. Caddy is the
+    # public entrypoint: it owns :80 (HTTP->HTTPS redirect + the ACME challenge
+    # Let's Encrypt needs) and :443. Publishing this on 0.0.0.0:80 collided with
+    # Caddy ("address already in use") AND, had it won the race, would have
+    # served the SPA and API over plain HTTP straight past TLS.
+    web:
+        image: ${WEB_IMAGE:-aiforge/web:dev}
+        container_name: aiforge-web
+        restart: unless-stopped
+        depends_on: [aiforge]
+        ports:
+            - "127.0.0.1:${WEB_PORT:-8080}:8080"
+        networks: [aiforge]
+        logging: *default-logging
+
+    # Object storage (S3-compatible). ON THIS BOX for now — moves to a dedicated
+    # bucket next month (P-090). Same image as the dev stack.
+    #
+    # The host port is published so the TLS proxy can serve it as
+    # `s3.<domain>` → this. That public hostname is NOT cosmetic: the app hands
+    # the BROWSER presigned URLs (P-081 batch-prediction results), and a SigV4
+    # presignature is bound to the host it was signed for. So
+    # AIFORGE_STORAGE_ENDPOINT must be the public `https://s3.<domain>`, never
+    # the internal `http://minio:9000` — the latter makes server-side uploads
+    # work and every presigned download unreachable. The proxy MUST pass the
+    # original Host header through, or every presigned URL 403s on a signature
+    # mismatch. See docs/DEPLOY_VPS.md.
+    minio:
+        image: minio/minio:RELEASE.2025-07-23T15-54-02Z
+        container_name: aiforge-minio
+        restart: unless-stopped
+        # No --console-address: the admin console is off on this box (saves RAM,
+        # removes a public surface). Use `mc` from the host for admin.
+        command: ["server", "/data"]
+        environment:
+            MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+        # Bind to loopback only: the TLS proxy is the sole public path in.
+        ports:
+            - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+        volumes:
+            - minio_data:/data
+        healthcheck:
+            test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+            interval: 10s
+            timeout: 3s
+            retries: 6
+        networks: [aiforge]
+        logging: *default-logging
+
+    # Creates the bucket if absent, then exits. Idempotent — runs every deploy.
+    minio-init:
+        image: minio/mc:RELEASE.2025-07-21T05-28-08Z
+        container_name: aiforge-minio-init
+        restart: "no"
+        depends_on:
+            minio:
+                condition: service_healthy
+        entrypoint: ["/bin/sh", "-c"]
+        command:
+            - |
+                set -e
+                mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+                mc mb --ignore-existing "local/$$BUCKET"
+                mc anonymous set none "local/$$BUCKET"
+                echo "bucket $$BUCKET ready"
+        environment:
+            MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+            MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+            BUCKET: ${AIFORGE_STORAGE_BUCKET:-aiforge}
+        networks: [aiforge]
+        logging: *default-logging
+
+    redis:
+        image: redis:7.2.5-alpine
+        container_name: aiforge-redis
+        restart: unless-stopped
+        # Cache only (state lives in managed Postgres) — cap RAM and evict LRU.
+        command:
+            [
+                "redis-server",
+                "--appendonly", "yes",
+                "--maxmemory", "128mb",
+                "--maxmemory-policy", "allkeys-lru",
+            ]
+        volumes:
+            - redis_data:/data
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 10s
+            timeout: 3s
+            retries: 6
+        networks: [aiforge]
+        logging: *default-logging
+
+    # Durable job queue (training/batch). This IS state — backed by a volume.
+    nats:
+        image: nats:2.10.20-alpine
+        container_name: aiforge-nats
+        restart: unless-stopped
+        command: ["-js", "-sd", "/data", "-m", "8222"]
+        volumes:
+            - nats_data:/data
+        healthcheck:
+            test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz"]
+            interval: 10s
+            timeout: 3s
+            retries: 6
+        networks: [aiforge]
+        logging: *default-logging
+
+    prometheus:
+        image: prom/prometheus:v2.55.0
+        container_name: aiforge-prometheus
+        restart: unless-stopped
+        # Tight retention so metrics never fill the small disk.
+        command:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=7d
+            - --storage.tsdb.retention.size=1GB
+        volumes:
+            - ./observability/prometheus.vps.yml:/etc/prometheus/prometheus.yml:ro
+            - ./observability/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+            - prometheus_data:/prometheus
+        networks: [aiforge]
+        logging: *default-logging
+
+    # Host-level metrics. Added with P-090 because on-box MinIO makes the 60GB
+    # disk a real failure mode: datasets, model artifacts and batch results now
+    # land here instead of on someone else's durable storage. Without this,
+    # "disk full" is discovered as a wall of write errors. ~20MB RAM.
+    node-exporter:
+        image: prom/node-exporter:v1.8.2
+        container_name: aiforge-node-exporter
+        restart: unless-stopped
+        command:
+            - --path.rootfs=/host
+            - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run/credentials)($$|/)
+        pid: host
+        volumes:
+            - /:/host:ro,rslave
+        expose: ["9100"]
+        networks: [aiforge]
+        logging: *default-logging
+
+    alertmanager:
+        image: prom/alertmanager:v0.27.0
+        container_name: aiforge-alertmanager
+        restart: unless-stopped
+        command:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+        volumes:
+            - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+            - ./observability/telegram_token:/etc/alertmanager/telegram_token:ro
+            - alertmanager_data:/alertmanager
+        networks: [aiforge]
+        logging: *default-logging

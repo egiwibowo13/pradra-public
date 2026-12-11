@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aiforge"
+# Version tracks the OpenAPI spec (openapi/aiforge.yaml info.version). Bump both
+# together — see sdks/README.md "Versioning".
+version = "0.1.0"
+description = "Official Python SDK for Pradra Studio (aiforge) — thin, typed client over the REST API."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Pradra" }]
+keywords = ["aiforge", "pradra", "ml", "prediction", "sdk"]
+# Zero runtime dependencies: the client is stdlib-only (urllib). This keeps the
+# install trivial and the supply chain small — deliberate, don't add httpx.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/aiforge/aiforge"
+Documentation = "https://github.com/aiforge/aiforge/tree/main/sdks/python"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["aiforge"]

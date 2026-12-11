@@ -1,0 +1,36 @@
+# Argo CD AppProject scoping what the aiforge Applications/ApplicationSets
+# are allowed to deploy. Apply after Argo CD itself is installed in the
+# cluster (argocd namespace) and before deploy/argocd/*.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: aiforge
+  namespace: argocd
+spec:
+  description: Pradra Studio (AIForge) — dev/staging/production promotion
+  sourceRepos:
+    - "*"
+  destinations:
+    - namespace: aiforge-dev
+      server: https://kubernetes.default.svc
+    - namespace: aiforge-staging
+      server: https://kubernetes.default.svc
+    - namespace: aiforge-production
+      server: https://kubernetes.default.svc
+    - namespace: aiforge-jobs
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"
+  roles:
+    - name: promoter
+      description: CI identity allowed to sync dev/staging automatically and production on manual approval
+      policies:
+        - p, proj:aiforge:promoter, applications, sync, aiforge/*, allow
+        - p, proj:aiforge:promoter, applications, get, aiforge/*, allow
+      # jwtTokens populated out of band (argocd account generate-token) — the
+      # token is stored as the ARGOCD_AUTH_TOKEN repo secret used by
+      # .github/workflows/cd.yml, never committed here.
