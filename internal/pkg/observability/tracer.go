@@ -53,9 +53,9 @@ func SetupTracer(ctx context.Context, opts TracerOptions) (shutdown func(context
 
 	res, err := resource.Merge(
 		resource.Default(),
-		resource.NewWithAttributes(semconv.SchemaURL,
-			semconv.ServiceName(opts.ServiceName),
-		),
+		// Schemaless: resource.Default() carries the SDK's own schema URL, and
+		// merging a different pinned semconv schema URL fails at startup.
+		resource.NewSchemaless(semconv.ServiceName(opts.ServiceName)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("otel: build resource: %w", err)

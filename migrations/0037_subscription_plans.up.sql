@@ -79,14 +79,10 @@ COMMENT ON TABLE subscription_plans IS
 COMMENT ON TABLE org_subscriptions IS
     'One active subscription per org (P-190). Limits read live from the referenced plan, never snapshotted.';
 
--- Seed the starter catalog. `regular` is the default new orgs land on.
+-- Seed the starter catalog: a single Free plan (code `regular`), the default new orgs land on.
 INSERT INTO subscription_plans (code, name, description, limits, is_default, is_active, display_price_usd, sort_order) VALUES
-  ('regular', 'Regular', 'Free starter plan for evaluating the platform.',
-   '{"max_solutions":1,"max_capabilities_per_solution":3,"max_workspaces":1}', true, true, 0, 1),
-  ('pro', 'Pro', 'For teams shipping several solutions.',
-   '{"max_solutions":10,"max_capabilities_per_solution":20,"max_workspaces":5}', false, true, 99, 2),
-  ('enterprise', 'Enterprise', 'Unlimited resources; contact sales.',
-   '{}', false, true, NULL, 3)
+  ('regular', 'Free', 'Start free and take one solution all the way to production.',
+   '{"max_solutions":1,"max_capabilities_per_solution":3,"max_workspaces":1}', true, true, 0, 1)
 ON CONFLICT DO NOTHING;
 
 -- Permission: manage:subscription_plan — platform_admin only. The catalog is

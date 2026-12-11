@@ -64,3 +64,6 @@ graphify-out/cache        # optional: commit for speed, skip to keep repo small
 
 # Built binary
 /aiforge
+
+# Local compose overrides
+/docker-compose.override.yml

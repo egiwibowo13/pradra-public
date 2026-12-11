@@ -30,12 +30,11 @@ COMMENT ON TABLE plan_prices IS
 
 -- Backfill: the old display_price_usd was never really USD — it was passed
 -- verbatim to the (IDR) gateway. Reinterpret it as an IDR price. The untouched
--- `pro` seed was 99 (an unusable Rp99); reprice it to a real Rp150,000. A
--- price customized away from 99 is preserved as-is (operator must re-check it).
+
+
 INSERT INTO plan_prices (plan_id, currency, amount)
 SELECT id, 'IDR',
-       CASE WHEN code = 'pro' AND display_price_usd = 99 THEN 150000
-            ELSE display_price_usd END
+       display_price_usd
 FROM subscription_plans
 WHERE display_price_usd IS NOT NULL;
 

@@ -26,7 +26,6 @@ import {
   DEFAULT_CURRENCY,
   formatPrice,
   listPublicPlans,
-  planFeatures,
   planPrice,
   type PublicPlan,
 } from '@/features/subscription/subscription'
@@ -330,14 +329,7 @@ function PricingCard({
           <p className="text-muted-foreground mt-4 text-sm leading-relaxed">{plan.description}</p>
         )}
 
-        <ul className="mt-6 flex-1 space-y-2.5 text-sm">
-          {planFeatures(plan.limits).map((f) => (
-            <li key={f} className="text-muted-foreground flex gap-2">
-              <Check className="text-foreground mt-0.5 size-4 shrink-0" aria-hidden />
-              <span className="first-letter:uppercase">{f}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="flex-1" />
 
         <Button asChild variant={featured ? 'default' : 'outline'} className="mt-8 w-full">
           <Link to="/register">{contactSales ? 'Contact sales' : 'Get started'}</Link>
@@ -371,9 +363,8 @@ function PricingSection({ plans, isPending }: { plans?: PublicPlan[]; isPending:
       <Reveal>
         <h2 className="text-heading-1 max-w-md">Simple plans. Start free.</h2>
         <p className="text-muted-foreground mt-4 max-w-xl leading-relaxed">
-          Every plan includes the full lifecycle — data, training, quality gates, deployment and
-          monitoring. Plans differ only in how much you can run at once. Prices in Rupiah, billed
-          monthly.
+          The full lifecycle — data, training, quality gates, deployment and monitoring — is
+          included.
         </p>
       </Reveal>
 
@@ -384,7 +375,12 @@ function PricingSection({ plans, isPending }: { plans?: PublicPlan[]; isPending:
           ))}
         </div>
       ) : (
-        <div className="mt-10 grid items-stretch gap-6 lg:grid-cols-3">
+        <div
+          className={cn(
+            'mt-10 grid items-stretch gap-6',
+            sorted.length === 1 ? 'mx-auto max-w-sm' : 'lg:grid-cols-3',
+          )}
+        >
           {sorted.map((p, i) => (
             <PricingCard key={p.code} plan={p} featured={p.code === highlight} delay={i * 100} />
           ))}
@@ -394,7 +390,7 @@ function PricingSection({ plans, isPending }: { plans?: PublicPlan[]; isPending:
       <Reveal delay={300}>
         <p className="text-muted-foreground mt-8 text-center text-xs">
           Model usage (tokens and inference cost) is metered separately and capped by budgets you
-          set. Change or cancel at any time.
+          set.
         </p>
       </Reveal>
     </section>
